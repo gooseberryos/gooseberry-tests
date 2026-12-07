@@ -85,9 +85,13 @@ area_mean() {
 P="$(area_mean 12-light-mode 200x18+$((ROOT_W - 500))+6)"
 if [ -n "$P" ] && [ "$P" -lt 50 ]; then pass "light mode: the top bar stays dark" "brightness $P"
 else fail "light mode: the top bar stays dark" "brightness $P"; fi
-K="$(area_mean 12-light-mode 56x200+10+$((ROOT_H - 320)))"
+K="$(area_mean 12-light-mode 30x200+10+$((ROOT_H - 320)))"
 if [ -n "$K" ] && [ "$K" -lt 100 ]; then pass "light mode: the dock stays dark, translucent" "brightness $K"
 else fail "light mode: the dock stays dark, translucent" "brightness $K"; fi
+# slim dock as GNOME's dash-to-dock: 32-pixel icons, about 50 pixels wide
+DW="$(dock_geo | awk '{print $4}')"
+if [ -n "$DW" ] && [ "$DW" -ge 44 ] && [ "$DW" -le 56 ]; then pass "slim dock: 44 to 56 pixels wide" "${DW} px"
+else fail "slim dock: 44 to 56 pixels wide" "'$DW'"; fi
 check "the panel and the dock use the dark variant" \
   vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
 

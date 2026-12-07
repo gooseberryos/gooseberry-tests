@@ -21,6 +21,8 @@
 #   KEEP=1                   leave the VM running at the end (ssh line printed)
 #   MANUAL=1                 stop at the login screen and leave the VM for a
 #                            person to try (see try.sh, which sets this)
+#   TRY_ENV=FILE             with MANUAL=1: where to write the VM details
+#                            (default $WORK/try.env, read by try.sh)
 #   MEM=3072 CPUS=2          VM size (MEM=2048 with --desktop)
 #   MEM_BUDGET=700           --desktop: MiB used after login, at most
 #
@@ -268,7 +270,7 @@ shot 01-greeter
 if [ "${MANUAL:-0}" = 1 ]; then
   # the virtual touchpad, for swipes from the host (try.sh swipe ...)
   [ "$DESKTOP" = 1 ] && vsudo "modprobe uinput; rm -f /tmp/vtp.fifo; nohup python3 /usr/local/lib/gooseberry-tests/vtouchpad.py /tmp/vtp.fifo >/tmp/vtp.log 2>&1 &" >/dev/null 2>&1
-  cat > "$WORK/try.env" <<EOF2
+  cat > "${TRY_ENV:-$WORK/try.env}" <<EOF2
 TRY_RUN=$RUN
 TRY_OUT=$OUT
 TRY_PID=$QEMU_PID
