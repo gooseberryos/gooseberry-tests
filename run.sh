@@ -246,6 +246,7 @@ fi
 close_terms
 
 log "Trash launcher"
+check "trash backend works (gio list trash:///)" vx "gio list trash:/// >/dev/null"
 vx "nohup gio launch /usr/share/applications/cocon-trash.desktop >/dev/null 2>&1 &"
 if wait_for 20 vx "xdotool search --onlyvisible --name Trash"; then pass "Trash launcher opens the trash"
 else fail "Trash launcher opens the trash"; fi
