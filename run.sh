@@ -1,0 +1,301 @@
+#!/bin/bash
+# Automated test of the Cocon Debian package in a throwaway KVM virtual
+# machine: download the Debian 13 cloud image, boot a fresh copy, install
+# the .deb, make cocon-dm the display manager, log in through the real
+# greeter and check the desktop. Nothing is changed on the host.
+#
+# Usage: vm-test/run.sh [path/to/cocon_*.deb]
+#
+# Environment:
+#   WORK=/var/tmp/gooseberry-vm   image cache, VM disk and results
+#   BROWSER=firefox-esr      browser installed in the VM ("" for none)
+#   GUI=1                    show the VM screen in a window while it runs
+#   KEEP=1                   leave the VM running at the end (ssh line printed)
+#   MEM=3072 CPUS=2          VM size
+#
+# Needs: qemu-system-x86_64, qemu-img, /dev/kvm access, python3, ssh,
+# ImageMagick (convert) for the screenshot crops. No root.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$HERE")/cocon"
+DEB="${1:-$(ls -t "$ROOT"/dist/cocon_*_amd64.deb 2>/dev/null | head -1)}"
+WORK="${WORK:-/var/tmp/gooseberry-vm}"
+BROWSER="${BROWSER-firefox-esr}"
+MEM="${MEM:-3072}"
+CPUS="${CPUS:-2}"
+IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
+IMG_NAME="debian-13-generic-amd64.qcow2"
+USER_NAME=tester
+USER_PASS=cocontest1
+
+[ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
+for t in qemu-system-x86_64 qemu-img python3 ssh scp curl convert; do
+  command -v "$t" >/dev/null || { echo "Missing: $t"; exit 2; }
+done
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "No access to /dev/kvm"; exit 2; }
+
+STAMP="$(date +%Y%m%d-%H%M%S)"
+RUN="$WORK/run-$STAMP"
+OUT="$WORK/results-$STAMP"
+mkdir -p "$WORK" "$RUN" "$OUT" "$RUN/seed"
+REPORT="$OUT/report.txt"
+QMP_SOCK="$RUN/qmp.sock"
+KEY="$RUN/id_ed25519"
+PASSED=0; FAILED=0
+
+log()  { echo "[$(date +%T)] $*" | tee -a "$OUT/run.log"; }
+pass() { PASSED=$((PASSED+1)); echo "PASS  $1${2:+  ($2)}" | tee -a "$REPORT"; }
+fail() { FAILED=$((FAILED+1)); echo "FAIL  $1${2:+  ($2)}" | tee -a "$REPORT"; }
+check() { local name="$1"; shift; if "$@" >>"$OUT/run.log" 2>&1; then pass "$name"; else fail "$name"; fi; }
+die()  { log "ERROR: $*"; cleanup; exit 1; }
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+SSH_PORT="$(free_port)"; HTTP_PORT="$(free_port)"
+SSH_OPTS=(-i "$KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+          -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes)
+vssh() { ssh "${SSH_OPTS[@]}" "$USER_NAME@127.0.0.1" "$@"; }
+vsudo() { vssh "echo $USER_PASS | sudo -S -p '' sh -c $(printf '%q' "$*")"; }
+# a command inside the user's graphical session: the environment of its
+# cocon-panel (display, D-Bus, locale), not the one ssh brings from the host
+SESSION_ENV='unset LANG LANGUAGE $(env | sed -n "s/^\(LC_[A-Z_]*\)=.*/\1/p");
+  p=$(pgrep -u $(id -u) -nx cocon-panel);
+  while IFS= read -r -d "" v; do case "$v" in LANG=*|LANGUAGE=*|LC_*|DISPLAY=*|XAUTHORITY=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_*|PATH=*) export "$v";; esac; done < /proc/$p/environ;' 
+vx() { vssh "$SESSION_ENV $*"; }
+qmp() { python3 "$HERE/qmp.py" "$QMP_SOCK" "$@"; }
+shot() { qmp screendump "$OUT/$1.png" && log "screenshot $1.png"; }
+# wait_for SECONDS COMMAND...: retry until the command succeeds
+wait_for() { local t=$1; shift; local end=$((SECONDS+t)); until "$@" >/dev/null 2>&1; do
+  [ $SECONDS -ge $end ] && return 1; sleep 2; done; }
+
+HTTP_PID=""; QEMU_PID=""
+cleanup() {
+  [ -n "$HTTP_PID" ] && kill "$HTTP_PID" 2>/dev/null
+  if [ -n "$QEMU_PID" ] && [ "${KEEP:-0}" != 1 ]; then
+    qmp quit >/dev/null 2>&1 || kill "$QEMU_PID" 2>/dev/null
+  fi
+}
+trap 'cleanup' INT TERM
+
+echo "Cocon VM test $STAMP" > "$REPORT"
+echo "Package: $(basename "$DEB")" >> "$REPORT"
+echo >> "$REPORT"
+
+# ---------- base image ----------
+if [ ! -f "$WORK/$IMG_NAME" ]; then
+  log "Downloading $IMG_NAME"
+  curl -fL -C - --progress-bar -o "$WORK/$IMG_NAME.part" "$IMG_URL/$IMG_NAME" || die "download failed"
+  curl -fsSL -o "$WORK/SHA512SUMS" "$IMG_URL/SHA512SUMS" || die "checksum download failed"
+  want="$(awk -v f="$IMG_NAME" '$2==f {print $1}' "$WORK/SHA512SUMS")"
+  got="$(sha512sum "$WORK/$IMG_NAME.part" | cut -d' ' -f1)"
+  [ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch"
+  mv "$WORK/$IMG_NAME.part" "$WORK/$IMG_NAME"
+fi
+log "Base image: $WORK/$IMG_NAME"
+
+# ---------- fresh VM disk + cloud-init seed ----------
+qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/$IMG_NAME" "$RUN/disk.qcow2" 20G || die "qemu-img failed"
+ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+cat > "$RUN/seed/meta-data" <<EOF
+instance-id: cocon-test-$STAMP
+local-hostname: cocon-test
+EOF
+cat > "$RUN/seed/user-data" <<EOF
+#cloud-config
+users:
+  - name: $USER_NAME
+    gecos: Cocon Tester
+    groups: [sudo, audio, video, plugdev, netdev]
+    shell: /bin/bash
+    lock_passwd: false
+    plain_text_passwd: $USER_PASS
+    sudo: "ALL=(ALL) ALL"
+    ssh_authorized_keys:
+      - $(cat "$KEY.pub")
+ssh_pwauth: false
+locale: C.UTF-8
+timezone: UTC
+package_update: false
+EOF
+: > "$RUN/seed/vendor-data"
+python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$RUN/seed" \
+  >"$RUN/http.log" 2>&1 &
+HTTP_PID=$!
+
+# ---------- boot ----------
+DISPLAY_OPT=(-display none)
+[ "${GUI:-0}" = 1 ] && DISPLAY_OPT=(-display gtk)
+qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS" \
+  -drive file="$RUN/disk.qcow2",if=virtio,format=qcow2 \
+  -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
+  -smbios "type=1,serial=ds=nocloud;s=http://10.0.2.2:$HTTP_PORT/" \
+  -vga std -usb -device usb-tablet "${DISPLAY_OPT[@]}" \
+  -qmp unix:"$QMP_SOCK",server=on,wait=off \
+  -serial file:"$OUT/serial.log" &
+QEMU_PID=$!
+log "VM started (pid $QEMU_PID, ssh port $SSH_PORT)"
+
+wait_for 300 vssh true || die "no ssh after 5 min (see $OUT/serial.log)"
+log "ssh up, waiting for cloud-init"
+vssh "cloud-init status --wait" >>"$OUT/run.log" 2>&1
+
+# ---------- install ----------
+log "Installing X, test tools and $(basename "$DEB") (this downloads packages)"
+scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
+vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
+  apt-get install -y -q xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
+    fonts-dejavu-core adwaita-icon-theme xdotool x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb" \
+  >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
+check "package installed" vssh "dpkg -s cocon | grep -q '^Status: install ok installed'"
+check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
+check "cocon-dm unit shipped but not enabled" vssh "[ \"\$(systemctl is-enabled cocon-dm)\" = disabled ]"
+check "PAM services present" vssh "test -f /etc/pam.d/cocon-dm -a -f /etc/pam.d/cocon-dm-autologin"
+check "wallpapers present" vssh "test -f /usr/share/cocon/wallpapers/slitaz-dark.jpg"
+check "x-terminal-emulator available" vssh "test -x \"\$(readlink -f /usr/bin/x-terminal-emulator)\""
+
+# ---------- make cocon-dm the display manager, reboot ----------
+vsudo "echo /usr/bin/cocon-dm > /etc/X11/default-display-manager; systemctl enable cocon-dm" \
+  >>"$OUT/run.log" 2>&1
+check "cocon-dm enabled as display-manager.service" \
+  vssh "[ \"\$(readlink -f /etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
+log "Rebooting the VM"
+vsudo "systemctl reboot" >/dev/null 2>&1
+sleep 10
+wait_for 240 vssh true || die "VM did not come back after reboot"
+
+# ---------- greeter ----------
+if wait_for 90 vssh "pgrep -f 'cocon-dm --greeter'"; then
+  pass "greeter running at boot"
+else
+  fail "greeter running at boot"
+  vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1
+fi
+sleep 5
+shot 01-greeter
+
+log "Wrong password at the greeter"
+qmp type 'wrongpassword\n'; sleep 6
+if vsudo "journalctl -b -u cocon-dm --no-pager" | grep -q "failed login"; then
+  pass "wrong password refused"
+else
+  fail "wrong password refused"
+fi
+shot 02-greeter-wrong-password
+
+log "Logging in through the greeter"
+qmp type "$USER_PASS\\n"
+SESSION=""
+get_session() { SESSION="$(vssh "loginctl list-sessions --no-legend" | awk -v u="$USER_NAME" '$3==u && $4=="seat0" {print $1; exit}')"; [ -n "$SESSION" ]; }
+if wait_for 60 get_session; then pass "login creates a seat0 logind session" "session $SESSION"
+else fail "login creates a seat0 logind session"; fi
+get_session
+props="$(vssh "loginctl show-session $SESSION -p Type -p Class -p State -p Service -p VTNr -p Seat -p Display" 2>/dev/null)"
+echo "$props" >> "$OUT/run.log"
+for want in Type=x11 Class=user State=active Service=cocon-dm Seat=seat0 VTNr=7; do
+  if grep -qx "$want" <<<"$props"; then pass "session $want"; else fail "session $want" "$(tr '\n' ' ' <<<"$props")"; fi
+done
+check "runtime dir /run/user/UID" vssh 'test -d /run/user/$(id -u) -a -O /run/user/$(id -u)'
+
+for p in cocon-session cocon-panel cocon-dock cocon-files lxpolkit; do
+  if wait_for 40 vssh "pgrep -u $USER_NAME -x $p"; then pass "$p running"; else fail "$p running"; fi
+done
+sleep 6
+shot 03-desktop
+
+# ---------- desktop checks ----------
+# The dock hides while a normal window is open: close the welcome
+# window, the dock must then show up by itself.
+vx "pkill -u $USER_NAME -x cocon-welcome" >/dev/null 2>&1
+dock_mapped() { vx 'for w in $(xdotool search --classname cocon-dock); do xwininfo -id $w | grep -q IsViewable && exit 0; done; exit 1'; }
+if wait_for 20 dock_mapped; then pass "dock shows on an empty desktop"
+else fail "dock shows on an empty desktop"; fi
+sleep 2; shot 03b-dock-shown
+convert "$OUT/03b-dock-shown.png" -gravity south -crop 100%x18%+0+0 +repage "$OUT/03b-dock.png" 2>/dev/null
+if [ -n "$BROWSER" ]; then
+  check "a web browser is installed" vx "xdg-settings get default-web-browser | grep -q ."
+fi
+check "Terminal launcher installed" vssh "grep -q '^Exec=x-terminal-emulator' /usr/share/applications/cocon-terminal.desktop"
+
+# Shells started by a terminal (any x-terminal-emulator): their parent is
+# not sshd, systemd or another shell. term_cwds prints their directories.
+TERM_SHELLS='for p in $(pgrep -u $(id -u) -x bash); do pp=$(ps -o ppid= -p $p | tr -d " "); c=$(ps -o comm= -p $pp); case "$c" in sshd*|systemd|bash|sh|"") ;; *) echo "$pp $p $(readlink /proc/$p/cwd)";; esac; done'
+term_cwds() { vssh "$TERM_SHELLS" | cut -d' ' -f3-; }
+# Kill both the terminal and its shell: some terminals ignore SIGTERM.
+close_terms() { vssh "$TERM_SHELLS" | cut -d' ' -f1,2 | tr ' ' '\n' | sort -u | xargs -r vssh kill -KILL 2>/dev/null; sleep 2; }
+
+log "Terminal from the launcher ($(vssh 'basename $(readlink -f /usr/bin/x-terminal-emulator)'))"
+close_terms
+vx "nohup gio launch /usr/share/applications/cocon-terminal.desktop >/dev/null 2>&1 &"
+has_term() { [ -n "$(term_cwds)" ]; }
+if wait_for 30 has_term; then pass "Terminal launcher opens a terminal"
+else fail "Terminal launcher opens a terminal"; fi
+sleep 2; shot 04-terminal
+close_terms
+
+log "Files: Open Terminal Here (F4)"
+vx "mkdir -p /tmp/coconF4test; nohup cocon-files /tmp/coconF4test >/dev/null 2>&1 &"
+if wait_for 20 vx "xdotool search --onlyvisible --name coconF4test"; then
+  vx 'w=$(xdotool search --onlyvisible --name coconF4test | head -1); xdotool windowactivate --sync $w; sleep 1; xdotool key F4' >>"$OUT/run.log" 2>&1
+  term_in_dir() { term_cwds | grep -qx /tmp/coconF4test; }
+  if wait_for 30 term_in_dir; then pass "Open Terminal Here opens a shell in the folder"
+  else fail "Open Terminal Here opens a shell in the folder" "$(term_cwds | tr '\n' ' ')"; fi
+  sleep 2; shot 05-open-terminal-here
+else
+  fail "Files window opens"
+fi
+close_terms
+
+log "Trash launcher"
+vx "nohup gio launch /usr/share/applications/cocon-trash.desktop >/dev/null 2>&1 &"
+if wait_for 20 vx "xdotool search --onlyvisible --name Trash"; then pass "Trash launcher opens the trash"
+else fail "Trash launcher opens the trash"; fi
+sleep 2; shot 06-trash
+
+check "cocon-prefs --apply runs" vx "timeout 20 cocon-prefs --apply"
+
+# pkexec from the ssh login would ask the agent of the ssh session (none):
+# start it outside, in a user scope, so polkit uses the graphical session
+log "pkexec password dialog (lxpolkit)"
+vx 'rm -f /tmp/pkexec.rc; (systemd-run --user --scope --quiet sh -c "pkexec /bin/true; echo \$? > /tmp/pkexec.rc") >/dev/null 2>&1 &'
+sleep 5; shot 07-polkit-dialog
+qmp type "$USER_PASS\\n"
+if wait_for 20 vssh "grep -qx 0 /tmp/pkexec.rc"; then pass "pkexec asks and authorizes through lxpolkit"
+else fail "pkexec asks and authorizes through lxpolkit" "rc=$(vssh 'cat /tmp/pkexec.rc' 2>/dev/null)"; fi
+
+log "cocon-su through sudo"
+vx "rm -f /tmp/su.out; (cocon-su id -u > /tmp/su.out 2>&1; echo rc=\$? >> /tmp/su.out) >/dev/null 2>&1 &"
+sleep 4; shot 08-cocon-su
+qmp type "$USER_PASS\\n"
+if wait_for 20 vssh "grep -qx 0 /tmp/su.out"; then pass "cocon-su runs a command as root (sudo)"
+else fail "cocon-su runs a command as root (sudo)" "$(vssh 'tr "\n" " " < /tmp/su.out' 2>/dev/null)"; fi
+
+log "Screen lock"
+vx "rm -f /tmp/lock.rc; (cocon-lock; echo \$? > /tmp/lock.rc) >/dev/null 2>&1 &"
+sleep 4
+if vssh "pgrep -u $USER_NAME -x cocon-lock" >/dev/null; then pass "cocon-lock locks the screen"; else fail "cocon-lock locks the screen"; fi
+shot 09-locked
+qmp type "$USER_PASS\\n"
+if wait_for 15 vssh "grep -qx 0 /tmp/lock.rc"; then pass "cocon-lock unlocks with the password"
+else fail "cocon-lock unlocks with the password"; fi
+
+# ---------- logout ----------
+log "Logging out"
+vsudo "loginctl terminate-session $SESSION" >/dev/null 2>&1
+gone() { ! vssh "loginctl show-session $SESSION -p State 2>/dev/null | grep -q active"; }
+if wait_for 30 gone; then pass "logout ends the session"; else fail "logout ends the session"; fi
+if wait_for 40 vssh "pgrep -f 'cocon-dm --greeter'"; then pass "greeter back after logout"; else fail "greeter back after logout"; fi
+sleep 4; shot 10-greeter-after-logout
+
+vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1
+vssh "cat ~/.cache/cocon-dm-session.log ~/.xsession-errors" > "$OUT/session.log" 2>&1
+
+# ---------- result ----------
+{ echo; echo "Passed: $PASSED  Failed: $FAILED"; echo "Results: $OUT"; } | tee -a "$REPORT"
+if [ "${KEEP:-0}" = 1 ]; then
+  echo "VM left running: ssh ${SSH_OPTS[*]} $USER_NAME@127.0.0.1  (password $USER_PASS)"
+  kill "$HTTP_PID" 2>/dev/null
+else
+  cleanup; wait "$QEMU_PID" 2>/dev/null
+  rm -rf "$RUN"
+fi
+[ "$FAILED" = 0 ]
