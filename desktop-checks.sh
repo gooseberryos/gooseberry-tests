@@ -78,6 +78,18 @@ wall_mean() {
 L="$(wall_mean 12-light-mode)"
 if [ -n "$L" ] && [ "$L" -gt 180 ]; then pass "light mode: the light Gooseberry wallpaper is shown" "brightness $L"
 else fail "light mode: the light Gooseberry wallpaper is shown" "brightness $L"; fi
+# GNOME-like: the top bar and the dock stay dark in light mode (patch 0017)
+area_mean() {
+  convert "$OUT/$1.png" -crop "$2" -colorspace Gray -format '%[fx:int(mean*255)]' info: 2>/dev/null
+}
+P="$(area_mean 12-light-mode 200x18+$((ROOT_W - 500))+6)"
+if [ -n "$P" ] && [ "$P" -lt 50 ]; then pass "light mode: the top bar stays dark" "brightness $P"
+else fail "light mode: the top bar stays dark" "brightness $P"; fi
+K="$(area_mean 12-light-mode 56x200+10+$((ROOT_H - 320)))"
+if [ -n "$K" ] && [ "$K" -lt 100 ]; then pass "light mode: the dock stays dark, translucent" "brightness $K"
+else fail "light mode: the dock stays dark, translucent" "brightness $K"; fi
+check "the panel and the dock use the dark variant" \
+  vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
 
 # ---------- dark mode and accent (cocon-ctrl, patch 0015) ----------
 log "Dark mode"
@@ -144,6 +156,36 @@ if [ -n "$TP" ]; then
     pass "touchpad: two fingers up scroll down (natural scrolling)"
   else fail "touchpad: two fingers up scroll down (natural scrolling)" "$(sort <<<"$TPB" | uniq -c | tr '\n' ' ')"; fi
   vx "pkill -u $USER_NAME -x xinput" >/dev/null 2>&1
+
+  # ---------- touchpad gestures (cocon-gestures, patch 0012) ----------
+  log "Touchpad gestures"
+  check "cocon-gestures running" vssh "pgrep -u $USER_NAME -x cocon-gestures"
+  desk() { vx "xprop -root _NET_CURRENT_DESKTOP" 2>/dev/null | awk '{print $NF}'; }
+  swipe() { vssh "echo 'swipe $1 $2 $3' > /tmp/vtp.fifo"; sleep 2; }
+  vx "wmctrl -s 0" >/dev/null 2>&1; sleep 1
+  ND="$(vx "xprop -root _NET_NUMBER_OF_DESKTOPS" 2>/dev/null | awk '{print $NF}')"
+  swipe 3 -400 0
+  if [ "$(desk)" = 1 ]; then pass "three fingers left: next desktop" "1 of $ND"
+  else fail "three fingers left: next desktop" "desktop $(desk) of $ND"; fi
+  shot 16-swipe-next-desktop
+  swipe 3 400 0
+  if [ "$(desk)" = 0 ]; then pass "three fingers right: previous desktop"
+  else fail "three fingers right: previous desktop" "desktop $(desk)"; fi
+  swipe 3 400 0
+  if [ "$(desk)" = 0 ]; then pass "three fingers right on the first desktop: no wrap-around"
+  else fail "three fingers right on the first desktop: no wrap-around" "desktop $(desk)"; fi
+  swipe 4 -400 0
+  if [ "$(desk)" = 1 ]; then pass "four fingers left: next desktop"
+  else fail "four fingers left: next desktop" "desktop $(desk)"; fi
+  vx "wmctrl -s 0" >/dev/null 2>&1; sleep 1
+  dash_up() { vx "xdotool search --onlyvisible --name '^Cocon Dash$'" >/dev/null 2>&1; }
+  swipe 3 0 -300
+  if wait_for 5 dash_up; then pass "three fingers up: the dash opens"
+  else fail "three fingers up: the dash opens"; fi
+  shot 17-swipe-up
+  swipe 3 0 300
+  if wait_for 5 eval '! dash_up'; then pass "three fingers down: the dash closes"
+  else fail "three fingers down: the dash closes"; fi
 fi
 vssh "echo quit > /tmp/vtp.fifo" >/dev/null 2>&1
 

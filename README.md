@@ -7,6 +7,7 @@ It changes nothing on the host and needs no root.
 ./run.sh                      # newest ../cocon/dist/cocon_*_amd64.deb
 ./run.sh path/to/cocon.deb    # a given package
 GUI=1 ./run.sh                # watch the VM screen while it runs
+FULLSCREEN=0 GUI=1 ./run.sh   # same, in a window instead of full screen
 KEEP=1 ./run.sh               # leave the VM running afterwards
 ```
 
@@ -79,6 +80,44 @@ The exit status is 0 when every check passes.
 - zram swap active.
 - Update notifier: user timer enabled and active; a notification for a
   new update count, not twice for the same count; the service runs.
+
+## Boot splash checks (`--desktop`)
+
+The reboot after the install is recorded as screenshots every half second
+(`boot/frame-*.png`). `bootframes.py` classifies each frame (splash with
+progress bar, logo only, black, console, greeter) and checks that the
+Gooseberry splash shows and goes straight to the greeter, with no console
+or black frame in between. `00a-boot-splash.png` and
+`00b-after-splash.png` are copied from those frames. Also checked: `quiet
+splash` on the kernel command line, the Plymouth default theme, the theme
+in the initramfs, X started with `-background none`, and Plymouth gone
+once the greeter is up. The test VM adds `plymouth.ignore-serial-consoles`
+because the cloud image also uses a serial console, which laptops do not.
+
+`UEFI=1` boots the VM with OVMF instead of SeaBIOS, the path of most
+laptops (EFI framebuffer, then simpledrm, then the real DRM driver).
+
+## Trying it by hand (`try.sh`)
+
+`./try.sh` boots a fresh VM with the newest Cocon and Gooseberry
+packages (`run.sh --desktop` with `GUI=1 MANUAL=1`), opens its window
+full screen (Ctrl+Alt+F for a window) and stops at the login screen,
+leaving the VM running. Log in as
+`tester` / `cocontest1`.
+
+| Command | What it does |
+| --- | --- |
+| `./try.sh` | boot and install (about 10 minutes) |
+| `./try.sh swipe 3 -400 0` | 3-finger swipe left (next desktop) |
+| `./try.sh swipe 3 0 -300` | 3-finger swipe up (Dash) |
+| `./try.sh tap` | one-finger tap |
+| `./try.sh screenshot [FILE]` | save the VM screen as PNG |
+| `./try.sh ssh [COMMAND]` | shell in the VM |
+| `./try.sh stop` | shut down and delete the VM |
+
+Swipes go through a virtual touchpad inside the VM, because a host
+touchpad cannot send multi-finger gestures into the QEMU window.
+State is kept in `$WORK/try.env`.
 
 ## Benchmark
 

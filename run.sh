@@ -14,7 +14,13 @@
 #   WORK=/var/tmp/gooseberry-vm   image cache, VM disk and results
 #   BROWSER=firefox-esr      browser installed in the VM ("" for none)
 #   GUI=1                    show the VM screen in a window while it runs
+#   FULLSCREEN=0             with GUI=1: a normal window, not full screen
+#                            (Ctrl+Alt+F toggles full screen in the window)
+#   UEFI=1                   boot with UEFI firmware (OVMF) instead of BIOS,
+#                            the path of most laptops (efifb, simpledrm)
 #   KEEP=1                   leave the VM running at the end (ssh line printed)
+#   MANUAL=1                 stop at the login screen and leave the VM for a
+#                            person to try (see try.sh, which sets this)
 #   MEM=3072 CPUS=2          VM size (MEM=2048 with --desktop)
 #   MEM_BUDGET=700           --desktop: MiB used after login, at most
 #
@@ -35,7 +41,7 @@ GB_DEBS=()
 if [ "$DESKTOP" = 1 ]; then
   GB_DIST="$(dirname "$HERE")/gooseberry-desktop/dist"
   GB_VER="$(ls -t "$GB_DIST"/gooseberry-settings_*_all.deb 2>/dev/null | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
-  for p in gooseberry-desktop gooseberry-settings gooseberry-theme; do
+  for p in gooseberry-desktop gooseberry-settings gooseberry-theme gooseberry-boot; do
     GB_DEBS+=("$GB_DIST/${p}_${GB_VER}_all.deb")
   done
 fi
@@ -143,8 +149,23 @@ HTTP_PID=$!
 
 # ---------- boot ----------
 DISPLAY_OPT=(-display none)
-[ "${GUI:-0}" = 1 ] && DISPLAY_OPT=(-display gtk)
+# GUI=1: a window to watch, full screen unless FULLSCREEN=0 (Ctrl+Alt+F
+# leaves and re-enters full screen; the guest is scaled to fit)
+if [ "${GUI:-0}" = 1 ]; then
+  if [ "${FULLSCREEN:-1}" = 1 ]; then
+    DISPLAY_OPT=(-display gtk,full-screen=on,zoom-to-fit=on)
+  else
+    DISPLAY_OPT=(-display gtk)
+  fi
+fi
+FW_OPT=()
+if [ "${UEFI:-0}" = 1 ]; then
+  cp /usr/share/OVMF/OVMF_VARS_4M.fd "$RUN/ovmf-vars.fd" || die "OVMF not found (package ovmf)"
+  FW_OPT=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+          -drive if=pflash,format=raw,file="$RUN/ovmf-vars.fd")
+fi
 qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS" \
+  "${FW_OPT[@]}" \
   -drive file="$RUN/disk.qcow2",if=virtio,format=qcow2 \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
   -smbios "type=1,serial=ds=nocloud;s=http://10.0.2.2:$HTTP_PORT/" \
@@ -186,7 +207,22 @@ vsudo "echo /usr/bin/cocon-dm > /etc/X11/default-display-manager; systemctl enab
   >>"$OUT/run.log" 2>&1
 check "cocon-dm enabled as display-manager.service" \
   vssh "[ \"\$(readlink -f /etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
+if [ "$DESKTOP" = 1 ]; then
+  # The cloud image sends the console to the serial port too, which a
+  # laptop does not: keep Plymouth on the screen only, as there.
+  vsudo "echo 'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles\"' \
+    > /etc/default/grub.d/zz-gooseberry-test.cfg && update-grub" >>"$OUT/run.log" 2>&1
+fi
 log "Rebooting the VM"
+# Boot recorded as screenshots, every half second, until the greeter is up
+FRAMES="$OUT/boot"
+mkdir -p "$FRAMES"
+if [ "$DESKTOP" = 1 ]; then
+  ( n=0; while [ ! -e "$FRAMES/stop" ] && [ $n -lt 400 ]; do
+      n=$((n+1)); qmp screendump "$FRAMES/frame-$(printf %04d $n).png" >/dev/null 2>&1
+      sleep 0.5; done ) &
+  FRAMES_PID=$!
+fi
 vsudo "systemctl reboot" >/dev/null 2>&1
 sleep 10
 wait_for 240 vssh true || die "VM did not come back after reboot"
@@ -198,8 +234,54 @@ else
   fail "greeter running at boot"
   vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1
 fi
+if [ "$DESKTOP" = 1 ]; then
+  sleep 3
+  touch "$FRAMES/stop"; wait "$FRAMES_PID" 2>/dev/null
+  # Xorg keeps the splash image (-background none) only with glamor; a
+  # VM display without it shows black until the greeter draws
+  if vsudo "grep -q 'glamor initialized' /var/log/Xorg.0.log"; then MAX_BLACK=0; else MAX_BLACK=1; fi
+  MAX_BLACK=$MAX_BLACK python3 "$HERE/bootframes.py" "$FRAMES" > "$FRAMES/report.txt" 2>&1
+  rc=$?
+  cat "$FRAMES/report.txt" >> "$OUT/run.log"
+  first=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\1/p' "$FRAMES/report.txt")
+  last=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\2/p' "$FRAMES/report.txt")
+  next=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\3/p' "$FRAMES/report.txt")
+  frame() { ls "$FRAMES"/frame-*.png | sed -n "$(( $1 + 1 ))p"; }
+  if [ -n "$first" ]; then
+    cp "$(frame $(( (first + last) / 2 )))" "$OUT/00a-boot-splash.png"
+    cp "$(frame "$next")" "$OUT/00b-after-splash.png"
+  fi
+  if [ $rc -ne 1 ]; then pass "boot splash: logo and progress bar" "$(grep -o '^[0-9]* splash frames' "$FRAMES/report.txt")"
+  else fail "boot splash: logo and progress bar" "see boot/report.txt"; fi
+  if [ $rc -eq 0 ]; then pass "boot splash: no console or black frame before the greeter"
+  else fail "boot splash: no console or black frame before the greeter" "$(tail -1 "$FRAMES/report.txt")"; fi
+  check "kernel command line has quiet splash" vssh "grep -qw splash /proc/cmdline && grep -qw quiet /proc/cmdline"
+  check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"
+  check "initramfs holds the gooseberry theme" vsudo 'lsinitramfs /boot/initrd.img-$(uname -r) | grep -q plymouth/themes/gooseberry/watermark.png'
+  check "X started with -background none (splash kept)" vssh "pgrep -a Xorg | grep -q -- '-background none'"
+  check "Plymouth has quit" vssh "! plymouth --ping"
+fi
 sleep 5
 shot 01-greeter
+
+# ---------- manual mode (try.sh): stop here, leave the VM running ----------
+if [ "${MANUAL:-0}" = 1 ]; then
+  # the virtual touchpad, for swipes from the host (try.sh swipe ...)
+  [ "$DESKTOP" = 1 ] && vsudo "modprobe uinput; rm -f /tmp/vtp.fifo; nohup python3 /usr/local/lib/gooseberry-tests/vtouchpad.py /tmp/vtp.fifo >/tmp/vtp.log 2>&1 &" >/dev/null 2>&1
+  cat > "$WORK/try.env" <<EOF2
+TRY_RUN=$RUN
+TRY_OUT=$OUT
+TRY_PID=$QEMU_PID
+TRY_SSH_PORT=$SSH_PORT
+TRY_KEY=$KEY
+TRY_QMP=$QMP_SOCK
+TRY_USER=$USER_NAME
+TRY_PASS=$USER_PASS
+EOF2
+  kill "$HTTP_PID" 2>/dev/null
+  log "VM ready for manual testing (login $USER_NAME / $USER_PASS)"
+  exit 0
+fi
 
 log "Wrong password at the greeter"
 qmp type 'wrongpassword\n'; sleep 6
@@ -219,7 +301,9 @@ else fail "login creates a seat0 logind session"; fi
 get_session
 props="$(vssh "loginctl show-session $SESSION -p Type -p Class -p State -p Service -p VTNr -p Seat -p Display" 2>/dev/null)"
 echo "$props" >> "$OUT/run.log"
-for want in Type=x11 Class=user State=active Service=cocon-dm Seat=seat0 VTNr=7; do
+# the first X server runs on Plymouth's VT (tty1) with the splash, else vt7
+XVT=7; [ "$DESKTOP" = 1 ] && XVT=1
+for want in Type=x11 Class=user State=active Service=cocon-dm Seat=seat0 VTNr=$XVT; do
   if grep -qx "$want" <<<"$props"; then pass "session $want"; else fail "session $want" "$(tr '\n' ' ' <<<"$props")"; fi
 done
 check "runtime dir /run/user/UID" vssh 'test -d /run/user/$(id -u) -a -O /run/user/$(id -u)'
