@@ -25,6 +25,11 @@
 #                            (default $WORK/try.env, read by try.sh)
 #   MEM=3072 CPUS=2          VM size (MEM=2048 with --desktop)
 #   MEM_BUDGET=700           --desktop: MiB used after login, at most
+#   APT_REPO=URL             install cocon (and with --desktop the Gooseberry
+#                            packages) from this apt repository, as a user
+#                            would, instead of the local .debs; for example
+#                            https://gooseberryos.github.io/apt
+#   APT_KEY=URL              its signing key (default URL/gooseberry-archive-keyring.asc)
 #
 # Needs: qemu-system-x86_64, qemu-img, /dev/kvm access, python3, ssh,
 # ImageMagick (convert) for the screenshot crops. No root.
@@ -53,7 +58,11 @@ IMG_NAME="debian-13-generic-amd64.qcow2"
 USER_NAME=tester
 USER_PASS=cocontest1
 
-[ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
+if [ -n "${APT_REPO:-}" ]; then
+  APT_KEY="${APT_KEY:-$APT_REPO/gooseberry-archive-keyring.asc}"
+  DEB="$APT_REPO"; GB_DEBS=()
+fi
+[ -n "${APT_REPO:-}" ] || [ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
 for f in "${GB_DEBS[@]}"; do [ -f "$f" ] || { echo "Missing: $f (run ../gooseberry-desktop/build.sh)"; exit 2; }; done
 for t in qemu-system-x86_64 qemu-img python3 ssh scp curl convert; do
   command -v "$t" >/dev/null || { echo "Missing: $t"; exit 2; }
@@ -103,7 +112,8 @@ cleanup() {
 trap 'cleanup' INT TERM
 
 echo "Cocon VM test $STAMP" > "$REPORT"
-echo "Package: $(basename "$DEB")" >> "$REPORT"
+if [ -n "${APT_REPO:-}" ]; then echo "Packages from: $APT_REPO" >> "$REPORT"
+else echo "Package: $(basename "$DEB")" >> "$REPORT"; fi
 for f in "${GB_DEBS[@]}"; do echo "Package: $(basename "$f")" >> "$REPORT"; done
 echo "VM: $MEM MiB, $CPUS CPUs" >> "$REPORT"
 echo >> "$REPORT"
@@ -183,8 +193,19 @@ vssh "cloud-init status --wait" >>"$OUT/run.log" 2>&1
 
 # ---------- install ----------
 log "Installing X, test tools and $(basename "$DEB") (this downloads packages)"
-scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
 EXTRA=""
+if [ -n "${APT_REPO:-}" ]; then
+  # the steps of the home page: key, deb822 source, then apt
+  vsudo "curl -fsSLo /usr/share/keyrings/gooseberry-archive-keyring.asc '$APT_KEY' && \
+    printf 'Types: deb\nURIs: %s\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/gooseberry-archive-keyring.asc\n' \
+      '$APT_REPO' > /etc/apt/sources.list.d/gooseberry.sources" >>"$OUT/run.log" 2>&1 \
+    || die "could not add the apt repository $APT_REPO"
+  PKGS="cocon"
+  [ "$DESKTOP" = 1 ] && PKGS="gooseberry-desktop gooseberry-boot"
+else
+  scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
+  PKGS=/tmp/cocon.deb
+fi
 if [ "$DESKTOP" = 1 ]; then
   scp "${SSH_OPTS[@]/-p/-P}" "${GB_DEBS[@]}" "$HERE/vtouchpad.py" "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || die "scp failed"
   for f in "${GB_DEBS[@]}"; do EXTRA="$EXTRA /tmp/$(basename "$f")"; done
@@ -193,10 +214,14 @@ if [ "$DESKTOP" = 1 ]; then
 fi
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
   apt-get install -y -q xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
-    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb $EXTRA" \
+    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA" \
   >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
 # the virtual touchpad must survive the reboot (/tmp is cleared)
 [ "$DESKTOP" = 1 ] && vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
+if [ -n "${APT_REPO:-}" ]; then
+  check "apt repository signature accepted" vsudo "apt-get update 2>&1 | grep -qF '$APT_REPO trixie InRelease' && ! apt-get update 2>&1 | grep -qiE '^(W|E):'"
+  check "cocon comes from the apt repository" vssh "apt-cache policy cocon | grep -A1 '^ \*\*\*' | grep -q '$APT_REPO'"
+fi
 check "package installed" vssh "dpkg -s cocon | grep -q '^Status: install ok installed'"
 check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
 check "cocon-dm unit shipped but not enabled" vssh "[ \"\$(systemctl is-enabled cocon-dm)\" = disabled ]"
