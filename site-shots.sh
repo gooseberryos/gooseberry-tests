@@ -5,8 +5,10 @@
 #
 #   ./site-shots.sh [OUTDIR]     default $WORK/site-shots-<date>
 #
-# Scenes: greeter, light desktop (Files and Terminal), dark desktop (same
+# Scenes: light desktop (Files and Terminal) and dark desktop (same
 # windows, dark mode). Everything shown is the real session: no editing.
+# The greeter keeps the size it started with, so the 1280x800 greeter
+# and boot splash screenshots of run.sh are used for those.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,10 +39,8 @@ shot() { qmp screendump "$OUTDIR/$1.png" && log "saved $1.png"; }
 wait_for() { local t=$1; shift; local end=$((SECONDS+t)); until "$@" >/dev/null 2>&1; do
   [ $SECONDS -ge $end ] && return 1; sleep 2; done; }
 
-# ---------- greeter ----------
-vsudo "DISPLAY=:0 XAUTHORITY=/run/cocon-dm.auth xrandr -s ${W}x${H}" >/dev/null 2>&1
-sleep 4
-shot greeter
+# a neutral host name in the shell prompt
+vsudo "hostnamectl hostname gooseberry; sed -i 's/cocon-test/gooseberry/g' /etc/hosts" >/dev/null 2>&1
 
 # ---------- log in ----------
 qmp type "$TRY_PASS\\n"
@@ -56,13 +56,15 @@ sleep 4
 vx "nohup cocon-files \$HOME >/dev/null 2>&1 &"
 wait_for 20 vx "xdotool search --onlyvisible --classname cocon-files"
 FILES=$(vx "xdotool search --onlyvisible --classname cocon-files | tail -1")
-vx "xdotool windowsize $FILES 1040 640 windowmove $FILES 210 120"
+vx "xdotool windowsize $FILES 1180 640 windowmove $FILES 190 110"
 vx "nohup x-terminal-emulator >/dev/null 2>&1 &"
 sleep 4
 TERM_ID=$(vx "xdotool getactivewindow")
-vx "xdotool windowsize $TERM_ID 760 470 windowmove $TERM_ID 1060 520"
+vx "xdotool windowsize $TERM_ID 840 330 windowmove $TERM_ID 1000 610"
 sleep 1
 vx "xdotool type --delay 40 'free -h'; xdotool key Return"
+# pointer out of the way: no hover effect or tooltip in the pictures
+vx "xdotool mousemove 1918 1078"
 sleep 3
 shot desktop-light
 
