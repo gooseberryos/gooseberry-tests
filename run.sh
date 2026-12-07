@@ -4,14 +4,19 @@
 # the .deb, make cocon-dm the display manager, log in through the real
 # greeter and check the desktop. Nothing is changed on the host.
 #
-# Usage: vm-test/run.sh [path/to/cocon_*.deb]
+# Usage: ./run.sh [--desktop] [path/to/cocon_*.deb]
+#
+#   --desktop   also install the Gooseberry packages (newest
+#               ../gooseberry-desktop/dist/*.deb) and run the Gooseberry
+#               desktop checks (desktop-checks.sh) in a 2 GB VM
 #
 # Environment:
 #   WORK=/var/tmp/gooseberry-vm   image cache, VM disk and results
 #   BROWSER=firefox-esr      browser installed in the VM ("" for none)
 #   GUI=1                    show the VM screen in a window while it runs
 #   KEEP=1                   leave the VM running at the end (ssh line printed)
-#   MEM=3072 CPUS=2          VM size
+#   MEM=3072 CPUS=2          VM size (MEM=2048 with --desktop)
+#   MEM_BUDGET=700           --desktop: MiB used after login, at most
 #
 # Needs: qemu-system-x86_64, qemu-img, /dev/kvm access, python3, ssh,
 # ImageMagick (convert) for the screenshot crops. No root.
@@ -19,10 +24,21 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")/cocon"
+DESKTOP=0
+if [ "${1:-}" = --desktop ]; then DESKTOP=1; shift; fi
 DEB="${1:-$(ls -t "$ROOT"/dist/cocon_*_amd64.deb 2>/dev/null | head -1)}"
 WORK="${WORK:-/var/tmp/gooseberry-vm}"
 BROWSER="${BROWSER-firefox-esr}"
-MEM="${MEM:-3072}"
+if [ "$DESKTOP" = 1 ]; then MEM="${MEM:-2048}"; else MEM="${MEM:-3072}"; fi
+MEM_BUDGET="${MEM_BUDGET:-700}"
+GB_DEBS=()
+if [ "$DESKTOP" = 1 ]; then
+  GB_DIST="$(dirname "$HERE")/gooseberry-desktop/dist"
+  GB_VER="$(ls -t "$GB_DIST"/gooseberry-settings_*_all.deb 2>/dev/null | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
+  for p in gooseberry-desktop gooseberry-settings gooseberry-theme; do
+    GB_DEBS+=("$GB_DIST/${p}_${GB_VER}_all.deb")
+  done
+fi
 CPUS="${CPUS:-2}"
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
 IMG_NAME="debian-13-generic-amd64.qcow2"
@@ -30,6 +46,7 @@ USER_NAME=tester
 USER_PASS=cocontest1
 
 [ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
+for f in "${GB_DEBS[@]}"; do [ -f "$f" ] || { echo "Missing: $f (run ../gooseberry-desktop/build.sh)"; exit 2; }; done
 for t in qemu-system-x86_64 qemu-img python3 ssh scp curl convert; do
   command -v "$t" >/dev/null || { echo "Missing: $t"; exit 2; }
 done
@@ -79,6 +96,8 @@ trap 'cleanup' INT TERM
 
 echo "Cocon VM test $STAMP" > "$REPORT"
 echo "Package: $(basename "$DEB")" >> "$REPORT"
+for f in "${GB_DEBS[@]}"; do echo "Package: $(basename "$f")" >> "$REPORT"; done
+echo "VM: $MEM MiB, $CPUS CPUs" >> "$REPORT"
 echo >> "$REPORT"
 
 # ---------- base image ----------
@@ -105,7 +124,7 @@ cat > "$RUN/seed/user-data" <<EOF
 users:
   - name: $USER_NAME
     gecos: Cocon Tester
-    groups: [sudo, audio, video, plugdev, netdev]
+    groups: [sudo, audio, video, plugdev]
     shell: /bin/bash
     lock_passwd: false
     plain_text_passwd: $USER_PASS
@@ -142,10 +161,19 @@ vssh "cloud-init status --wait" >>"$OUT/run.log" 2>&1
 # ---------- install ----------
 log "Installing X, test tools and $(basename "$DEB") (this downloads packages)"
 scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
+EXTRA=""
+if [ "$DESKTOP" = 1 ]; then
+  scp "${SSH_OPTS[@]/-p/-P}" "${GB_DEBS[@]}" "$HERE/vtouchpad.py" "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || die "scp failed"
+  for f in "${GB_DEBS[@]}"; do EXTRA="$EXTRA /tmp/$(basename "$f")"; done
+  # test tools: virtual touchpad, xinput, XSETTINGS reader, D-Bus monitor
+  EXTRA="$EXTRA python3-evdev python3-gi gir1.2-gtk-3.0 xinput dbus-bin"
+fi
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
   apt-get install -y -q xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
-    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb" \
+    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb $EXTRA" \
   >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
+# the virtual touchpad must survive the reboot (/tmp is cleared)
+[ "$DESKTOP" = 1 ] && vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
 check "package installed" vssh "dpkg -s cocon | grep -q '^Status: install ok installed'"
 check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
 check "cocon-dm unit shipped but not enabled" vssh "[ \"\$(systemctl is-enabled cocon-dm)\" = disabled ]"
@@ -210,6 +238,14 @@ dock_mapped() { vx 'for w in $(xdotool search --classname cocon-dock); do xwinin
 if wait_for 20 dock_mapped; then pass "dock shows on an empty desktop"
 else fail "dock shows on an empty desktop"; fi
 sleep 2; shot 03b-dock-shown
+if [ "$DESKTOP" = 1 ]; then
+  # idle memory right after login, before the checks open windows
+  sleep 20
+  USED=$(vssh "awk '/^MemTotal:/{t=\$2} /^MemAvailable:/{a=\$2} END{print int((t-a)/1024)}' /proc/meminfo")
+  vssh "free -m; ps -eo rss,comm --sort=-rss | head -25" > "$OUT/memory.txt" 2>&1
+  if [ -n "$USED" ] && [ "$USED" -le "$MEM_BUDGET" ]; then pass "memory after login within budget" "$USED MiB used of $MEM MiB, budget $MEM_BUDGET"
+  else fail "memory after login within budget" "$USED MiB used of $MEM MiB, budget $MEM_BUDGET"; fi
+fi
 convert "$OUT/03b-dock-shown.png" -gravity south -crop 100%x18%+0+0 +repage "$OUT/03b-dock.png" 2>/dev/null
 
 # ---------- dock on the left (cocon patch 0008) ----------
@@ -262,10 +298,14 @@ else fail "auto-hide: a covering window hides the left dock" "$(dock_geo)"; fi
 vx "pkill -u $USER_NAME -x xmessage" >>"$OUT/run.log" 2>&1
 if wait_for 15 dock_left_full; then pass "auto-hide: the left dock returns on an empty desktop"
 else fail "auto-hide: the left dock returns on an empty desktop" "$(dock_geo)"; fi
-# back to the package default: bottom, centered
+# back to the package default: bottom, centered (Gooseberry: left,
+# from /etc/xdg/cocon/dock.conf)
 vx "printf '[dock]\n' > ~/.config/cocon/dock.conf"
 dock_bottom() { dock_geo | awk -v H="$ROOT_H" '$2>0 && $3+$5>H-30 && $5<200 {ok=1} END{exit !ok}'; }
-if wait_for 15 dock_bottom; then pass "dock back at the bottom without a setting" "$(dock_geo)"
+if [ "$DESKTOP" = 1 ]; then
+  if wait_for 15 dock_left_full; then pass "dock on the left without a user setting (gooseberry-settings)" "$(dock_geo)"
+  else fail "dock on the left without a user setting (gooseberry-settings)" "$(dock_geo)"; fi
+elif wait_for 15 dock_bottom; then pass "dock back at the bottom without a setting" "$(dock_geo)"
 else fail "dock back at the bottom without a setting" "$(dock_geo)"; fi
 
 if [ -n "$BROWSER" ]; then
@@ -310,6 +350,8 @@ else fail "Trash launcher opens the trash"; fi
 sleep 2; shot 06-trash
 
 check "cocon-prefs --apply runs" vx "timeout 20 cocon-prefs --apply"
+
+[ "$DESKTOP" = 1 ] && . "$HERE/desktop-checks.sh"
 
 # pkexec from the ssh login would ask the agent of the ssh session (none):
 # start it outside, in a user scope, so polkit uses the graphical session

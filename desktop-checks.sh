@@ -1,0 +1,170 @@
+# Gooseberry desktop checks (Cocon, step 6), sourced by run.sh --desktop inside
+# the logged-in session. Uses the helpers of run.sh: vssh, vsudo, vx,
+# check, pass, fail, wait_for, shot, qmp, log, $OUT, $USER_NAME.
+
+log "Gooseberry desktop checks"
+
+# ---------- configuration layer ----------
+check "XDG_CONFIG_DIRS starts with /etc/xdg/gooseberry in the session" \
+  vx 'case "$XDG_CONFIG_DIRS" in /etc/xdg/gooseberry:*) exit 0;; *) echo "XDG_CONFIG_DIRS=$XDG_CONFIG_DIRS"; exit 1;; esac'
+# Openbox sets _OB_CONFIG_FILE only for --config-file; otherwise it takes the
+# first rc.xml in XDG_CONFIG_HOME, then XDG_CONFIG_DIRS (checked above)
+OBCONF="$(vx 'xprop -root _OB_CONFIG_FILE' 2>/dev/null)"
+if grep -q gooseberry <<<"$OBCONF" || ! vssh "test -e ~/.config/openbox/rc.xml"; then pass "Openbox reads the Gooseberry rc.xml" "$OBCONF"
+else fail "Openbox reads the Gooseberry rc.xml" "$OBCONF"; fi
+check "Openbox theme is Gooseberry" vx "xprop -root _OB_THEME | grep -q '\"Gooseberry\"'"
+
+# ---------- compositor ----------
+vssh 'cat > /tmp/cmowner.py' <<'EOF'
+# exit 0 when a compositor holds _NET_WM_CM_S0
+import ctypes, sys
+x = ctypes.cdll.LoadLibrary("libX11.so.6")
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XInternAtom.restype = ctypes.c_ulong
+x.XGetSelectionOwner.restype = ctypes.c_ulong
+d = ctypes.c_void_p(x.XOpenDisplay(None))
+a = x.XInternAtom(d, b"_NET_WM_CM_S0", 0)
+sys.exit(0 if x.XGetSelectionOwner(d, ctypes.c_ulong(a)) else 1)
+EOF
+composited() { vx "python3 /tmp/cmowner.py"; }
+backend() { vx 'cat $XDG_RUNTIME_DIR/gooseberry-compositor 2>/dev/null'; }
+if wait_for 20 composited; then pass "a compositor holds _NET_WM_CM_S0"
+else fail "a compositor holds _NET_WM_CM_S0"; fi
+check "picom started by cocon-session" vssh "pgrep -u $USER_NAME -x picom"
+# the picom package's own autostart entry would start a second picom
+check "one picom only (the package's autostart entry is hidden)" \
+  vssh "[ \$(pgrep -u $USER_NAME -xc picom) -eq 1 ]"
+B="$(backend)"
+if [ "$B" = glx ] || [ "$B" = xrender ]; then pass "compositor backend recorded" "$B"
+else fail "compositor backend recorded" "'$B'"; fi
+# the VM has no GPU (llvmpipe): glx is only for hardware drivers
+if [ "$B" = xrender ]; then pass "software OpenGL: the xrender backend is used"
+else fail "software OpenGL: the xrender backend is used" "'$B'"; fi
+# GTK picks an alpha visual once: the dock must have started after picom
+check "the dock has an alpha visual (started after the compositor)" \
+  vx 'for w in $(xdotool search --classname cocon-dock); do xwininfo -id $w | grep -q IsViewable && xwininfo -id $w | grep -q "Depth: 32" && exit 0; done; exit 1'
+shot 11-gooseberry-desktop
+
+log "Compositor fallback: glx unusable"
+vx "pkill -u $USER_NAME -f '[g]ooseberry-compositor'; pkill -u $USER_NAME -x picom" >/dev/null 2>&1
+wait_for 10 eval '! composited'
+# libglvnd with an unknown vendor: picom cannot start its glx backend
+vx "__GLX_VENDOR_LIBRARY_NAME=gooseberry-none nohup gooseberry-compositor >/tmp/comp-fallback.log 2>&1 &"
+xrender_up() { [ "$(backend)" = xrender ] && composited; }
+if wait_for 20 xrender_up; then pass "without glx the compositor falls back to xrender"
+else fail "without glx the compositor falls back to xrender" "backend '$(backend)', $(vssh 'tr "\n" " " < /tmp/comp-fallback.log' 2>/dev/null)"; fi
+check "the xrender fallback runs without blur" vssh "pgrep -u $USER_NAME -a picom | grep -q -- '--backend xrender --blur-method none'"
+# back to the normal compositor
+vx "pkill -u $USER_NAME -f '[g]ooseberry-compositor'; pkill -u $USER_NAME -x picom" >/dev/null 2>&1
+wait_for 10 eval '! composited'
+vx "nohup gooseberry-compositor >/dev/null 2>&1 &"
+wait_for 20 composited
+
+# ---------- theme, fonts, icons ----------
+xs() { vx "python3 -c 'import gi; gi.require_version(\"Gtk\",\"3.0\"); from gi.repository import Gtk; print(Gtk.Settings.get_default().get_property(\"$1\"))'" 2>/dev/null; }
+check_xs() { local v; v="$(xs "$1")"; if [ "$v" = "$2" ]; then pass "XSETTINGS $1 = $2"; else fail "XSETTINGS $1 = $2" "'$v'"; fi; }
+check_xs gtk-theme-name Gooseberry
+check_xs gtk-icon-theme-name Adwaita
+check_xs gtk-font-name "Cantarell 11"
+check_xs gtk-cursor-theme-name Adwaita
+check "Cantarell font installed" vssh "fc-match Cantarell | grep -q Cantarell"
+check "GTK theme files installed" vssh "test -f /usr/share/themes/Gooseberry/gtk-3.0/gtk.css -a -f /usr/share/themes/Gooseberry-Dark/openbox-3/themerc"
+
+# Wallpaper brightness: mean of a desktop area away from the panel and dock
+wall_mean() {
+  shot "$1" >/dev/null
+  convert "$OUT/$1.png" -crop 200x120+$((ROOT_W - 300))+$((ROOT_H / 2)) -colorspace Gray -format '%[fx:int(mean*255)]' info: 2>/dev/null
+}
+L="$(wall_mean 12-light-mode)"
+if [ -n "$L" ] && [ "$L" -gt 180 ]; then pass "light mode: the light Gooseberry wallpaper is shown" "brightness $L"
+else fail "light mode: the light Gooseberry wallpaper is shown" "brightness $L"; fi
+
+# ---------- dark mode and accent (cocon-ctrl, patch 0015) ----------
+log "Dark mode"
+vx "cocon-ctrl --theme dark" >>"$OUT/run.log" 2>&1
+is_xs() { [ "$(xs gtk-theme-name)" = "$1" ]; }
+if wait_for 20 is_xs Gooseberry-Dark; then pass "dark mode: GTK theme Gooseberry-Dark"
+else fail "dark mode: GTK theme Gooseberry-Dark" "'$(xs gtk-theme-name)'"; fi
+if wait_for 15 vx "xprop -root _OB_THEME | grep -q '\"Gooseberry-Dark\"'"; then pass "dark mode: Openbox theme Gooseberry-Dark"
+else fail "dark mode: Openbox theme Gooseberry-Dark" "$(vx 'xprop -root _OB_THEME')"; fi
+check "dark mode: prefer-dark-theme set" vssh "grep -qx 'gtk-application-prefer-dark-theme=1' ~/.config/gtk-3.0/settings.ini"
+check "dark mode: the dark Gooseberry wallpaper is set" \
+  vssh "grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-dark.jpg' ~/.config/cocon/files.conf"
+sleep 3
+D="$(wall_mean 13-dark-mode)"
+if [ -n "$D" ] && [ "$D" -lt 60 ]; then pass "dark mode: the desktop is dark" "brightness $D"
+else fail "dark mode: the desktop is dark" "brightness $D"; fi
+
+log "Accent colour"
+vx "cocon-ctrl --accent '#3584e4'" >>"$OUT/run.log" 2>&1
+if wait_for 20 is_xs Gooseberry-Dark-3584e4; then pass "accent: theme copy Gooseberry-Dark-3584e4 in use"
+else fail "accent: theme copy Gooseberry-Dark-3584e4 in use" "'$(xs gtk-theme-name)'"; fi
+check "accent: the copy uses the new colour, not the berry" \
+  vssh "f=~/.themes/Gooseberry-Dark-3584e4/gtk-3.0/gtk.css; grep -q '#3584e4' \$f && ! grep -q '#9ad673' \$f"
+check "accent: the Openbox theme is recoloured too" \
+  vssh "grep -q 'menu.items.active.bg.color: #3584e4' ~/.themes/Gooseberry-Dark-3584e4/openbox-3/themerc"
+shot 14-dark-blue-accent
+vx "cocon-ctrl --accent default" >>"$OUT/run.log" 2>&1
+if wait_for 20 is_xs Gooseberry-Dark; then pass "accent: back to the Gooseberry accent"
+else fail "accent: back to the Gooseberry accent" "'$(xs gtk-theme-name)'"; fi
+check "accent: default removes the accent key" vssh "! grep -q '^accent=' ~/.config/cocon/ctrl.conf 2>/dev/null"
+
+vx "cocon-ctrl --theme light" >>"$OUT/run.log" 2>&1
+if wait_for 20 is_xs Gooseberry; then pass "light mode again: GTK theme Gooseberry"
+else fail "light mode again: GTK theme Gooseberry" "'$(xs gtk-theme-name)'"; fi
+check "light mode again: the light wallpaper is back" \
+  vssh "grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-light.jpg' ~/.config/cocon/files.conf"
+
+# ---------- touchpad: virtual multi-touch clickpad (uinput) ----------
+log "Virtual touchpad"
+vsudo "modprobe uinput; rm -f /tmp/vtp.fifo; nohup python3 /usr/local/lib/gooseberry-tests/vtouchpad.py /tmp/vtp.fifo >/tmp/vtp.log 2>&1 &" >/dev/null 2>&1
+TP=""
+get_tp() { TP="$(vx "xinput list --id-only 'Gooseberry Virtual Touchpad'" 2>/dev/null | head -1)"; [ -n "$TP" ]; }
+if wait_for 20 get_tp; then pass "virtual touchpad seen by X (libinput)" "id $TP"
+else fail "virtual touchpad seen by X (libinput)" "$(vssh 'cat /tmp/vtp.log' 2>/dev/null)"; fi
+if [ -n "$TP" ]; then
+  props="$(vx "xinput list-props $TP")"
+  echo "$props" > "$OUT/touchpad-props.txt"
+  if grep -q 'libinput Tapping Enabled ([0-9]*):[[:space:]]*1' <<<"$props"; then pass "touchpad: tap to click on by default"
+  else fail "touchpad: tap to click on by default"; fi
+  if grep -q 'libinput Natural Scrolling Enabled ([0-9]*):[[:space:]]*1' <<<"$props"; then pass "touchpad: natural scrolling on by default"
+  else fail "touchpad: natural scrolling on by default"; fi
+  # raw XI2 events go to a file (line-buffered); tp_buttons lists the
+  # touchpad's button presses (scrolling as 4/5), one per line. The XI1
+  # "xinput test" sees no events from libinput devices, and mawk buffers a pipe.
+  vx "rm -f /tmp/xit.raw; nohup stdbuf -oL xinput test-xi2 --root >>/tmp/xit.raw 2>&1 &"
+  tp_buttons() { vssh "awk '/^EVENT type/{ev=(\$3==15)} /device:/{dev=(\$3==\"($TP)\")} /detail:/{if (ev && dev) print \"button\", \$2}' /tmp/xit.raw"; }
+  sleep 1
+  vssh "echo tap > /tmp/vtp.fifo"
+  if wait_for 10 eval 'tp_buttons | grep -qx "button 1"'; then pass "touchpad: a tap clicks (button 1)"
+  else fail "touchpad: a tap clicks (button 1)" "$(tp_buttons | tr '\n' ' ')"; fi
+  vssh ": > /tmp/xit.raw; echo 'swipe 2 0 -300' > /tmp/vtp.fifo"
+  sleep 3
+  if TPB="$(tp_buttons)"; grep -qx "button 5" <<<"$TPB" && ! grep -qx "button 4" <<<"$TPB"; then
+    pass "touchpad: two fingers up scroll down (natural scrolling)"
+  else fail "touchpad: two fingers up scroll down (natural scrolling)" "$(sort <<<"$TPB" | uniq -c | tr '\n' ' ')"; fi
+  vx "pkill -u $USER_NAME -x xinput" >/dev/null 2>&1
+fi
+vssh "echo quit > /tmp/vtp.fifo" >/dev/null 2>&1
+
+# ---------- zram ----------
+# /proc/swaps: swapon is in /usr/sbin, outside the user's PATH
+check "zram swap active (zram-tools)" vssh "grep -q zram /proc/swaps"
+
+# ---------- update notifier ----------
+log "Update notifier"
+check "update-check timer enabled for the user" vx "systemctl --user is-enabled gooseberry-update-check.timer | grep -qx enabled"
+check "update-check timer active" vx "systemctl --user is-active gooseberry-update-check.timer | grep -qx active"
+vx "rm -rf ~/.local/state/gooseberry; rm -f /tmp/notify.log; nohup dbus-monitor --session \"interface='org.freedesktop.Notifications',member='Notify'\" >/tmp/notify.log 2>&1 &"
+sleep 1
+vx "GOOSEBERRY_UPDATES=3 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
+sleep 1; shot 15-update-notification
+if wait_for 10 vssh "grep -q '3 packages can be updated' /tmp/notify.log"; then pass "update-check: notification for 3 updates"
+else fail "update-check: notification for 3 updates"; fi
+vx "GOOSEBERRY_UPDATES=3 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
+sleep 1
+if [ "$(vssh "grep -c 'packages can be updated' /tmp/notify.log")" = 1 ]; then pass "update-check: the same count is not told twice"
+else fail "update-check: the same count is not told twice"; fi
+check "update-check service runs with the real apt count" \
+  vx "systemctl --user start gooseberry-update-check.service && [ \"\$(systemctl --user show -p Result --value gooseberry-update-check.service)\" = success ]"
+vx "pkill -u $USER_NAME -x dbus-monitor" >/dev/null 2>&1

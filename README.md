@@ -12,6 +12,11 @@ KEEP=1 ./run.sh               # leave the VM running afterwards
 
 The exit status is 0 when every check passes.
 
+```sh
+./run.sh --desktop            # Cocon plus the Gooseberry packages, 2 GB VM
+./bench.sh                    # idle memory: cocon, lxqt, lxqt-core
+```
+
 ## What it does
 
 1. Downloads the Debian 13 generic cloud image once, checks its SHA512
@@ -48,8 +53,41 @@ The exit status is 0 when every check passes.
 - cocon-lock locks the screen and unlocks with the password.
 - Logging out ends the session and the greeter comes back.
 
-Not covered: tap to click, because QEMU has no libinput touchpad to
-emulate.
+## Gooseberry desktop checks (`--desktop`)
+
+`desktop-checks.sh`, run in the same session with the packages of
+`../gooseberry-desktop/dist` installed:
+
+- Memory used after login (MemTotal - MemAvailable) within
+  `MEM_BUDGET` (700 MiB by default) in a 2 GB VM.
+- `XDG_CONFIG_DIRS` starts with `/etc/xdg/gooseberry`; Openbox reads
+  the Gooseberry rc.xml and theme; the dock is on the left without a
+  user setting.
+- picom started by cocon-session, holding `_NET_WM_CM_S0`, one
+  instance only; the dock has a 32-bit (alpha) visual. With glx made
+  unusable (`__GLX_VENDOR_LIBRARY_NAME` set to a missing vendor),
+  gooseberry-compositor falls back to xrender without blur.
+- XSETTINGS: Gooseberry theme, Adwaita icons and cursor, Cantarell 11;
+  light wallpaper shown (screen brightness).
+- Dark mode (`cocon-ctrl --theme dark`): GTK and Openbox themes
+  Gooseberry-Dark, prefer-dark set, dark wallpaper; another accent
+  recolours a copy of the theme (GTK and Openbox); back to the default
+  accent and to light mode.
+- A virtual multi-touch clickpad (`vtouchpad.py`, uinput and
+  python3-evdev) seen by libinput: tap to click and natural scrolling
+  on; a tap gives button 1; two fingers moving up scroll down.
+- zram swap active.
+- Update notifier: user timer enabled and active; a notification for a
+  new update count, not twice for the same count; the service runs.
+
+## Benchmark
+
+`bench.sh` boots one fresh VM per desktop (2 GB, 2 CPUs), with the
+same base packages, Openbox and LightDM autologin, waits `SETTLE`
+seconds after login and takes `SAMPLES` memory samples. It writes
+`report.md` (median RAM used, session PSS, Xorg PSS, process counts,
+disk added, biggest processes) and a screenshot per desktop to
+`$WORK/bench-<date>/`.
 
 ## Results
 
