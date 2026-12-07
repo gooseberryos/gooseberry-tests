@@ -144,7 +144,7 @@ log "Installing X, test tools and $(basename "$DEB") (this downloads packages)"
 scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
   apt-get install -y -q xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
-    fonts-dejavu-core adwaita-icon-theme xdotool x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb" \
+    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER /tmp/cocon.deb" \
   >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
 check "package installed" vssh "dpkg -s cocon | grep -q '^Status: install ok installed'"
 check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
@@ -211,6 +211,63 @@ if wait_for 20 dock_mapped; then pass "dock shows on an empty desktop"
 else fail "dock shows on an empty desktop"; fi
 sleep 2; shot 03b-dock-shown
 convert "$OUT/03b-dock-shown.png" -gravity south -crop 100%x18%+0+0 +repage "$OUT/03b-dock.png" 2>/dev/null
+
+# ---------- dock on the left (cocon patch 0008) ----------
+log "Dock on the left"
+vssh 'cat > /tmp/dockgeo; chmod +x /tmp/dockgeo' <<'EOF'
+#!/bin/sh
+# prints "xid x y width height" of the mapped dock window
+for w in $(xdotool search --classname cocon-dock); do
+  xwininfo -id "$w" | grep -q IsViewable || continue
+  xwininfo -id "$w" | awk -v id="$w" '/Absolute upper-left X/{x=$4} /Absolute upper-left Y/{y=$4}
+    /Width:/{w=$2} /Height:/{h=$2} END{print id, x, y, w, h}'
+  exit 0
+done
+exit 1
+EOF
+read -r ROOT_W ROOT_H < <(vx "xwininfo -root" | awk '/Width:/{w=$2} /Height:/{h=$2} END{print w, h}')
+dock_geo() { vx /tmp/dockgeo 2>/dev/null; }
+dock_conf() { vx "mkdir -p ~/.config/cocon && printf '[dock]\n$*\n' > ~/.config/cocon/dock.conf"; }
+dock_left_full() { dock_geo | awk -v H="$ROOT_H" '$2==0 && $3>0 && $3<80 && $3+$5==H {ok=1} END{exit !ok}'; }
+dock_conf 'position=left'
+if wait_for 15 dock_left_full; then pass "left dock: x=0, full height under the panel" "$(dock_geo)"
+else fail "left dock: x=0, full height under the panel" "$(dock_geo)"; fi
+read -r DOCK_ID DOCK_X DOCK_Y DOCK_W DOCK_H < <(dock_geo)
+check "left dock reserves its width (_NET_WM_STRUT_PARTIAL)" \
+  vx "xprop -id $DOCK_ID _NET_WM_STRUT_PARTIAL | grep -q '= $DOCK_W, 0, 0, 0, $DOCK_Y, $((ROOT_H - 1)),'"
+# a maximized window must start right of the dock
+# (xmessage: a plain normal window that pkill closes; cocon-files is single instance)
+vx "nohup xmessage -title coconMaxTest 'maximize test' >/dev/null 2>&1 &"
+if wait_for 20 vx "xdotool search --onlyvisible --name coconMaxTest"; then
+  vx 'w=$(xdotool search --onlyvisible --name coconMaxTest | head -1); wmctrl -i -r $w -b add,maximized_vert,maximized_horz' >>"$OUT/run.log" 2>&1
+  sleep 2
+  MAX_X=$(vx 'w=$(xdotool search --onlyvisible --name coconMaxTest | head -1); xwininfo -id $w' | awk '/Absolute upper-left X/{print $4}')
+  if [ -n "$MAX_X" ] && [ "$MAX_X" -ge "$DOCK_W" ]; then pass "maximized window starts right of the dock" "x=$MAX_X, dock width $DOCK_W"
+  else fail "maximized window starts right of the dock" "x=$MAX_X, dock width $DOCK_W"; fi
+  check "left dock stays shown beside a maximized window" dock_left_full
+  shot 03c-dock-left-maximized
+else
+  fail "test window opens (maximize test)"
+fi
+# Show Applications sits at the foot of the dock and opens cocon-dash
+vx "xdotool mousemove $((DOCK_W / 2)) $((DOCK_Y + DOCK_H - DOCK_W / 2)) click 1" >>"$OUT/run.log" 2>&1
+if wait_for 15 vx "xdotool search --onlyvisible --classname cocon-dash"; then pass "Show Applications opens the dash"
+else fail "Show Applications opens the dash"; fi
+sleep 1; shot 03d-dock-show-applications
+vx "cocon-dash --hide; xdotool mousemove $((ROOT_W / 2)) $((ROOT_H / 2))" >>"$OUT/run.log" 2>&1
+# intellihide: hidden while the maximized window covers it, back once it closes
+dock_conf 'position=left\nautohide=true'
+if wait_for 15 eval '! dock_mapped'; then pass "auto-hide: a covering window hides the left dock"
+else fail "auto-hide: a covering window hides the left dock" "$(dock_geo)"; fi
+vx "pkill -u $USER_NAME -x xmessage" >>"$OUT/run.log" 2>&1
+if wait_for 15 dock_left_full; then pass "auto-hide: the left dock returns on an empty desktop"
+else fail "auto-hide: the left dock returns on an empty desktop" "$(dock_geo)"; fi
+# back to the package default: bottom, centered
+vx "printf '[dock]\n' > ~/.config/cocon/dock.conf"
+dock_bottom() { dock_geo | awk -v H="$ROOT_H" '$2>0 && $3+$5>H-30 && $5<200 {ok=1} END{exit !ok}'; }
+if wait_for 15 dock_bottom; then pass "dock back at the bottom without a setting" "$(dock_geo)"
+else fail "dock back at the bottom without a setting" "$(dock_geo)"; fi
+
 if [ -n "$BROWSER" ]; then
   check "a web browser is installed" vx "xdg-settings get default-web-browser | grep -q ."
 fi
