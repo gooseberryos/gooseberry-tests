@@ -60,6 +60,23 @@ wait_for 10 eval '! composited'
 vx "nohup gooseberry-compositor >/dev/null 2>&1 &"
 wait_for 20 composited
 
+# ---------- the app grid opens in one step (patch 0018) ----------
+# Recorded at 25 frames a second: the grid must not show at another
+# width (fewer columns) and then jump.
+vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+for n in 1 2; do
+  python3 "$HERE/record.py" "$QMP_SOCK" "$OUT/dash-open-$n" 2.5 >/dev/null 2>&1 &
+  rec=$!; sleep 0.5
+  vx "cocon-dash --toggle" >/dev/null 2>&1
+  wait $rec
+  vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+  r="$(python3 "$HERE/stable.py" "$OUT/dash-open-$n" 2>&1)"; rc=$?
+  echo "$r" > "$OUT/dash-open-$n.txt"
+  rm -rf "$OUT/dash-open-$n"
+  if [ $rc -eq 0 ]; then pass "app grid opens without a content shift (open $n)"
+  else fail "app grid opens without a content shift (open $n)" "$(tail -1 "$OUT/dash-open-$n.txt")"; fi
+done
+
 # ---------- theme, fonts, icons ----------
 xs() { vx "python3 -c 'import gi; gi.require_version(\"Gtk\",\"3.0\"); from gi.repository import Gtk; print(Gtk.Settings.get_default().get_property(\"$1\"))'" 2>/dev/null; }
 check_xs() { local v; v="$(xs "$1")"; if [ "$v" = "$2" ]; then pass "XSETTINGS $1 = $2"; else fail "XSETTINGS $1 = $2" "'$v'"; fi; }
