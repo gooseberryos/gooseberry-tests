@@ -38,6 +38,10 @@ done
 EOF
 APPS="$(vx 'sh /tmp/apps.sh' 2>/dev/null | sort)"
 echo "$APPS" > "$OUT/app-grid.txt"
+# lxpolkit without OpenGL (gooseberry-settings 0.3.1): GTK would load libGL,
+# Mesa and LLVM into it when the X server offers GLX
+check "lxpolkit runs with GDK_GL=disable and maps no libGL" \
+  vssh 'p=$(pgrep -u $(id -u) -nx lxpolkit) && tr "\0" "\n" < /proc/$p/environ | grep -qx GDK_GL=disable && ! grep -qE "libGL|libLLVM" /proc/$p/maps'
 check "XDG_DATA_DIRS starts with /usr/share/gooseberry in the session" \
   vx 'case "$XDG_DATA_DIRS" in /usr/share/gooseberry:*) exit 0;; *) echo "XDG_DATA_DIRS=$XDG_DATA_DIRS"; exit 1;; esac'
 HIDDEN_SHOWN=$(grep -xE 'picom|obconf|vim|zutty|xfce4-terminal-settings|cocon-terminal|cocon-ctrl|cocon-trash|cocon-logout' <<<"${APPS//.desktop/}" | tr '\n' ' ')
@@ -115,6 +119,27 @@ for n in 1 2; do
   if [ $rc -eq 0 ]; then pass "app grid opens without a content shift (open $n)"
   else fail "app grid opens without a content shift (open $n)" "$(tail -1 "$OUT/dash-open-$n.txt")"; fi
 done
+
+# the overview (cocon patch 0021): drawn on the dimmed wallpaper, so a
+# maximized white window behind it must not show through
+vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
+vx "wmctrl -r 'Cocon Edit' -b add,maximized_vert,maximized_horz" >/dev/null 2>&1; sleep 1
+vx "cocon-dash --overview" >/dev/null 2>&1; sleep 3
+check "the overview window is shown" vx "xdotool search --onlyvisible --name '^Cocon Dash\$'"
+python3 "$HERE/qmp.py" "$QMP_SOCK" screendump "$OUT/overview.png" >/dev/null 2>&1
+check "the overview hides the windows behind it (dark below the thumbnails)" \
+  python3 -c "
+import sys
+from PIL import Image, ImageStat
+im = Image.open('$OUT/overview.png').convert('L')
+w, h = im.size
+sys.exit(ImageStat.Stat(im.crop((40, int(h * 0.78), w - 40, int(h * 0.92)))).mean[0] >= 70)"
+vx "cocon-dash --hide; wmctrl -c 'Cocon Edit'" >/dev/null 2>&1; sleep 1
+# the theme's icons and Adwaita's symbolic ones are SVG files
+check "the SVG icon loader is installed (librsvg2-common)" \
+  vssh "grep -q svg /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+check "picom keeps compositing under the dash" \
+  vssh "grep -q \"unredir-if-possible-exclude.*Cocon Dash\" /etc/xdg/gooseberry/picom.conf"
 
 # ---------- theme, fonts, icons ----------
 xs() { vx "python3 -c 'import gi; gi.require_version(\"Gtk\",\"3.0\"); from gi.repository import Gtk; print(Gtk.Settings.get_default().get_property(\"$1\"))'" 2>/dev/null; }
