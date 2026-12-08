@@ -16,6 +16,8 @@
 #   GUI=1                    show the VM screen in a window while it runs
 #   FULLSCREEN=0             with GUI=1: a normal window, not full screen
 #                            (Ctrl+Alt+F toggles full screen in the window)
+#   TOUCHPAD=host            with GUI=1: the laptop touchpad goes to the VM
+#                            (gestures reach the guest; see below)
 #   UEFI=1                   boot with UEFI firmware (OVMF) instead of BIOS,
 #                            the path of most laptops (efifb, simpledrm)
 #   KEEP=1                   leave the VM running at the end (ssh line printed)
@@ -177,6 +179,24 @@ DISPLAY_OPT=(-display none)
 # host's screen size (GUI_RES=WxH to choose), so the window is not
 # stretched to fit.
 VGA_RES=1280x800
+# GUI=1 grabs the keyboard while the pointer is over the VM window, so
+# Super and Super+A reach the guest, not the host's desktop (GNOME may
+# ask once to let the window inhibit its shortcuts).
+#
+# TOUCHPAD=host: the laptop's touchpad goes to the VM as is (virtio input
+# passthrough), so two/three/four-finger gestures reach the guest instead
+# of the host's desktop. The host has no touchpad until the VM stops. The
+# event device must be readable and writable by the user: once per boot,
+#   pkexec setfacl -m u:$USER:rw /dev/input/eventN
+TP_OPT=()
+if [ "${TOUCHPAD:-}" = host ]; then
+  TP_DEV="$(awk '/^N:/ { n = tolower($0) }
+    /^H:/ && n ~ /touchpad/ { for (i = 1; i <= NF; i++) if ($i ~ /^event[0-9]+$/) { print "/dev/input/" $i; exit } }' /proc/bus/input/devices)"
+  [ -n "$TP_DEV" ] || die "TOUCHPAD=host: no touchpad in /proc/bus/input/devices"
+  [ -r "$TP_DEV" ] && [ -w "$TP_DEV" ] ||
+    die "TOUCHPAD=host: cannot open $TP_DEV; once per boot: pkexec setfacl -m u:$USER:rw $TP_DEV"
+  TP_OPT=(-device "virtio-input-host-pci,evdev=$TP_DEV")
+fi
 # GUI=1: a window to watch, full screen unless FULLSCREEN=0 (Ctrl+Alt+F
 # leaves and re-enters full screen; the guest is scaled to fit)
 if [ "${GUI:-0}" = 1 ]; then
@@ -185,9 +205,9 @@ if [ "${GUI:-0}" = 1 ]; then
   # the card needs a width in multiples of 8 (1366 shows a skewed picture)
   VGA_RES="$(( ${VGA_RES%x*} / 8 * 8 ))x${VGA_RES#*x}"
   if [ "${FULLSCREEN:-1}" = 1 ]; then
-    DISPLAY_OPT=(-display gtk,full-screen=on,zoom-to-fit=on)
+    DISPLAY_OPT=(-display gtk,full-screen=on,zoom-to-fit=on,grab-on-hover=on)
   else
-    DISPLAY_OPT=(-display gtk)
+    DISPLAY_OPT=(-display gtk,grab-on-hover=on)
   fi
 fi
 FW_OPT=()
@@ -201,11 +221,12 @@ qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS"
   -drive file="$RUN/disk.qcow2",if=virtio,format=qcow2 \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
   -smbios "type=1,serial=ds=nocloud;s=http://10.0.2.2:$HTTP_PORT/" \
-  -vga none -device "VGA,edid=on,xres=${VGA_RES%x*},yres=${VGA_RES#*x}" -usb -device usb-tablet "${DISPLAY_OPT[@]}" \
+  -vga none -device "VGA,edid=on,xres=${VGA_RES%x*},yres=${VGA_RES#*x}" -usb -device usb-tablet "${TP_OPT[@]}" "${DISPLAY_OPT[@]}" \
   -qmp unix:"$QMP_SOCK",server=on,wait=off \
   -serial file:"$OUT/serial.log" &
 QEMU_PID=$!
 log "VM started (pid $QEMU_PID, ssh port $SSH_PORT)"
+[ -n "${TP_DEV:-}" ] && log "host touchpad $TP_DEV passed to the VM (back on the host when it stops)"
 
 wait_for 300 vssh true || die "no ssh after 5 min (see $OUT/serial.log)"
 log "ssh up, waiting for cloud-init"

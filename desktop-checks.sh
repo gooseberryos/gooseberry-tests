@@ -166,6 +166,58 @@ check "app grid: arrow keys and Enter launch the chosen app" \
   wait_for 10 vx "xdotool search --onlyvisible --class xfce4-terminal"
 vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
+# Super+A: the app grid (Openbox key; Super alone is the overview)
+vx "cocon-dash --hide; xdotool key super+a" >/dev/null 2>&1; sleep 2
+shot super-a
+check "Super+A opens the app grid (light, not the dark overview)" python3 -c "
+import sys
+from PIL import Image, ImageStat
+im = Image.open('$OUT/super-a.png').convert('L')
+w, h = im.size
+sys.exit(ImageStat.Stat(im.crop((w // 4, h // 3, w * 3 // 4, h * 2 // 3))).mean[0] < 120)"
+vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+
+# running apps on the dock, none on the top bar (cocon -18, panel.conf
+# [windows] list=false): Text Editor is no favorite, it gets an icon
+# after a separator; a click on the focused app minimizes it
+shot dock-before
+vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1
+wait_for 15 vx "xdotool search --onlyvisible --name 'Cocon Edit'"; sleep 2
+shot dock-running
+DOCK_ICON="$(python3 - "$OUT/dock-before.png" "$OUT/dock-running.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert('L'); b = Image.open(sys.argv[2]).convert('L')
+h = a.size[1]
+diff = ImageChops.difference(a.crop((8, 40, 44, h - 60)), b.crop((8, 40, 44, h - 60)))
+rows = [y for y in range(diff.size[1]) if max(diff.crop((0, y, diff.size[0], y + 1)).getdata()) > 60]
+# the new icon: the lowest run of changed rows (dots may change above)
+if rows:
+    end = rows[-1]; start = end
+    while start - 1 in rows: start -= 1
+    if end - start >= 16:
+        print(26, 40 + (start + end) // 2)
+PY
+)"
+if [ -n "$DOCK_ICON" ]; then pass "dock: an open app that is no favorite gets an icon" "at $DOCK_ICON"
+else fail "dock: an open app that is no favorite gets an icon"; fi
+check "top bar: no window buttons (the dock lists the apps)" python3 -c "
+import sys
+from PIL import Image, ImageStat
+im = Image.open('$OUT/dock-running.png').convert('L')
+sys.exit(ImageStat.Stat(im.crop((140, 4, 520, 26))).stddev[0] > 12)"
+EDW="$(vx "xdotool search --onlyvisible --name 'Cocon Edit' | tail -1")"
+if [ -n "$DOCK_ICON" ] && [ -n "$EDW" ]; then
+  vx "xdotool windowactivate --sync $EDW; sleep 0.5; xdotool mousemove $DOCK_ICON click 1" >/dev/null 2>&1; sleep 1.5
+  check "dock: a click on the focused app minimizes it" \
+    vx "xprop -id $EDW _NET_WM_STATE | grep -q HIDDEN"
+  vx "xdotool mousemove $DOCK_ICON click 1" >/dev/null 2>&1; sleep 1.5
+  check "dock: a second click brings it back" \
+    vx "! xprop -id $EDW _NET_WM_STATE | grep -q HIDDEN"
+  shot dock-app-back
+fi
+vx "pkill -x cocon-edit; xdotool mousemove 640 400" >/dev/null 2>&1; sleep 1
+
 # the theme's icons and Adwaita's symbolic ones are SVG files
 check "the SVG icon loader is installed (librsvg2-common)" \
   vssh "grep -q svg /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache"
@@ -403,6 +455,12 @@ check "Wi-Fi: the connection is saved, readable by root only" \
 check "Wi-Fi: NetworkManager reports the network in use and its signal (what the row shows)" \
   vx "xdotool search --classname cocon-ctrl >/dev/null && nmcli -t -f ACTIVE,SSID,SIGNAL device wifi list --rescan no | grep -q '^yes:$WIFI_SSID:'"
 vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+# the list may still be redrawn after the join: one more click if the
+# first was lost (screenshot kept to see why)
+if ! wait_for 6 vssh "nmcli radio wifi | grep -qx disabled"; then
+  shot wifi-switch-missed
+  vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+fi
 check "Wi-Fi: the switch turns the radio off" wait_for 10 vssh "nmcli radio wifi | grep -qx disabled"
 vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
 check "Wi-Fi: on again, the saved network is joined without a password" \
