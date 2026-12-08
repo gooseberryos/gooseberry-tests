@@ -7,6 +7,11 @@
 # Usage: ./bench.sh [desktop...]      default: cocon lxqt lxqt-core
 #
 # Desktops:
+#   gooseberry the Gooseberry desktop as users install it: the Cocon .deb
+#              and the newest Gooseberry .debs (../gooseberry-desktop/dist),
+#              with their recommended packages
+#   gnome      "gnome-core" with its recommended packages (GNOME on
+#              Wayland, started by LightDM like the others)
 #   cocon      the Cocon .deb (newest ../cocon/dist/cocon_*_amd64.deb or
 #              $DEB), with its recommended packages
 #   lxqt       the "lxqt" metapackage with its recommended packages
@@ -45,8 +50,8 @@ done
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "No access to /dev/kvm"; exit 2; }
 for d in "${DESKTOPS[@]}"; do
   case "$d" in
-    cocon) [ -f "$DEB" ] || { echo "No Cocon .deb found (set DEB=)"; exit 2; } ;;
-    lxqt|lxqt-core) ;;
+    cocon|gooseberry) [ -f "$DEB" ] || { echo "No Cocon .deb found (set DEB=)"; exit 2; } ;;
+    lxqt|lxqt-core|gnome) ;;
     *) echo "Unknown desktop: $d"; exit 2 ;;
   esac
 done
@@ -86,6 +91,7 @@ for p in $(pgrep -u '"$USER_NAME"'); do
   [ -n "$k" ] || continue
   tot=$((tot+k)); n=$((n+1)); echo "proc $k $c"
 done
+# Xwayland (GNOME) runs as the user: already in the session total
 x=0; for p in $(pgrep -x Xorg); do x=$((x+$(awk "/^Pss:/{print \$2}" /proc/$p/smaps_rollup))); done
 echo "user_pss_mib $((tot/1024))"
 echo "user_procs $n"
@@ -157,6 +163,18 @@ EOF
       scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || { stop_vm; return 1; }
       PKGS="/tmp/cocon.deb"; SESSION=Cocon; PANEL=cocon-panel
       echo "package $(basename "$DEB")" > "$D/info.txt" ;;
+    gooseberry)
+      local gbd gbv
+      gbd="$(dirname "$HERE")/gooseberry-desktop/dist"
+      gbv="$(ls -t "$gbd"/gooseberry-settings_*_all.deb | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
+      scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$gbd"/gooseberry-{desktop,settings,theme,boot}_"${gbv}"_all.deb \
+        "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || { stop_vm; return 1; }
+      PKGS="/tmp/$(basename "$DEB") $(for p in desktop settings theme boot; do printf '/tmp/gooseberry-%s_%s_all.deb ' "$p" "$gbv"; done)"
+      SESSION=Cocon; PANEL=cocon-panel
+      echo "package $(basename "$DEB") gooseberry $gbv" > "$D/info.txt" ;;
+    gnome)
+      PKGS="gnome-core"; SESSION=gnome; PANEL=gnome-shell
+      echo "package gnome-core (with recommends)" > "$D/info.txt" ;;
     lxqt)
       PKGS="lxqt"; SESSION=lxqt; PANEL=lxqt-panel
       echo "package lxqt (with recommends)" > "$D/info.txt" ;;
@@ -183,7 +201,7 @@ EOF
   vsudo "mkdir -p /etc/lightdm/lightdm.conf.d
     printf '[Seat:*]\nautologin-user=$USER_NAME\nautologin-session=$SESSION\n' > /etc/lightdm/lightdm.conf.d/50-bench.conf
     echo /usr/sbin/lightdm > /etc/X11/default-display-manager
-    systemctl disable sddm 2>/dev/null; systemctl enable --force lightdm" >> "$D/apt.log" 2>&1
+    systemctl disable sddm gdm3 2>/dev/null; systemctl enable --force lightdm" >> "$D/apt.log" 2>&1
   log "$desk: rebooting into the session"
   vsudo "systemctl reboot" >/dev/null 2>&1
   sleep 10

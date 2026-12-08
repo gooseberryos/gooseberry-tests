@@ -16,6 +16,9 @@ The exit status is 0 when every check passes.
 ```sh
 ./run.sh --desktop            # Cocon plus the Gooseberry packages, 2 GB VM
 ./bench.sh                    # idle memory: cocon, lxqt, lxqt-core
+MEM=4096 SETTLE=120 ./bench.sh gooseberry gnome   # the website comparison
+./fm-bench.sh                 # file managers: disk, start time, memory
+APT_REPO=https://gooseberryos.github.io/apt ./run.sh --desktop   # install from the apt repository
 ```
 
 ## What it does
@@ -83,12 +86,16 @@ The exit status is 0 when every check passes.
 
 ## Boot splash checks (`--desktop`)
 
-The reboot after the install is recorded as screenshots every half second
+Before the reboot the test VM shows the GRUB menu for 2 seconds on the
+screen (the cloud image skips it and uses a serial terminal; a laptop
+shows it), and the checks look for the Gooseberry GRUB theme and the
+hidden "Loading Linux" lines in `grub.cfg`. The reboot after the install is recorded as screenshots every half second
 (`boot/frame-*.png`). `bootframes.py` classifies each frame (splash with
-progress bar, logo only, black, console, greeter) and checks that the
-Gooseberry splash shows and goes straight to the greeter, with no console
-or black frame in between. `00a-boot-splash.png` and
-`00b-after-splash.png` are copied from those frames. Also checked: `quiet
+progress bar, logo only, black, console, greeter, themed GRUB menu) and
+checks that the GRUB menu shows, that only black frames come between it
+and the splash (no text), and that the splash goes straight to the
+greeter, with no console or black frame in between. `00-grub.png`,
+`00a-boot-splash.png` and `00b-after-splash.png` are copied from those frames. Also checked: `quiet
 splash` on the kernel command line, the Plymouth default theme, the theme
 in the initramfs, X started with `-background none`, and Plymouth gone
 once the greeter is up. The test VM adds `plymouth.ignore-serial-consoles`
@@ -126,7 +133,16 @@ same base packages, Openbox and LightDM autologin, waits `SETTLE`
 seconds after login and takes `SAMPLES` memory samples. It writes
 `report.md` (median RAM used, session PSS, Xorg PSS, process counts,
 disk added, biggest processes) and a screenshot per desktop to
-`$WORK/bench-<date>/`.
+`$WORK/bench-<date>/`. Desktops: `gooseberry` (Cocon and the Gooseberry
+packages, as users install them), `gnome` (`gnome-core`, GNOME on
+Wayland), `cocon`, `lxqt`, `lxqt-core`.
+
+`fm-bench.sh` boots one Gooseberry VM, installs the file managers
+(Cocon Files, Thunar, PCManFM, PCManFM-Qt, Caja, Nemo, Nautilus,
+Dolphin) and measures, in the same session, the disk space each one
+needs alone, the time to its first window (cold and warm), and the PSS
+of the processes it starts and of the whole session. A screenshot of
+each is kept.
 
 ## Results
 
