@@ -222,6 +222,16 @@ EOF
   done
   vssh "free -m" > "$D/free.txt"
   vsudo "ps -eo pid,user,rss,comm --sort=-rss" > "$D/ps.txt" 2>&1
+  # where the memory of the five biggest session processes goes: their
+  # command line, environment variables that change it, totals and
+  # biggest mappings by PSS
+  vsudo 'for p in $(for q in $(pgrep -u '"$USER_NAME"'); do
+      echo "$(awk "/^Pss:/{print \$2}" /proc/$q/smaps_rollup 2>/dev/null) $q"; done | sort -rn | head -5 | cut -d" " -f2); do
+    echo "== $p $(tr "\0" " " < /proc/$p/cmdline)"
+    tr "\0" "\n" < /proc/$p/environ | grep -E "^(GDK_|GTK_|LIBGL|MESA|XDG_SESSION|DESKTOP_SESSION|NO_AT_BRIDGE)" | sed "s/^/  env /"
+    grep -E "^(Rss|Pss|Pss_Anon|Pss_File|Shared_Clean|Private_Dirty):" /proc/$p/smaps_rollup | sed "s/^/  /"
+    awk "/^[0-9a-f]+-/{n=\$6} /^Pss:/{s[n]+=\$2} END{for(k in s) print s[k], (k==\"\"?\"[anon]\":k)}" /proc/$p/smaps | sort -rn | head -10 | sed "s/^/  /"
+  done' > "$D/top-procs.txt" 2>&1
   vssh "systemctl --user list-units --type=service --state=running --no-legend" > "$D/user-services.txt" 2>&1
   stop_vm
   log "$desk: done"
