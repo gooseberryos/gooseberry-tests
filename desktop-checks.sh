@@ -123,6 +123,13 @@ done
 # the overview (cocon patch 0021): drawn on the dimmed wallpaper, so a
 # maximized white window behind it must not show through
 vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
+# full GTK decorations (cocon patch 0023, gtk-frame-extents=true): the
+# window gives its shadow's size, which GTK only does when the window
+# manager is said to read it; else a 4 px solid frame
+check "_GTK_FRAME_EXTENTS listed for GTK (gtk-frame-extents=true)" \
+  vx "xprop -root _NET_SUPPORTED | grep -q _GTK_FRAME_EXTENTS"
+check "a headerbar window draws full GTK decorations (frame extents set)" \
+  vx "xprop -id \$(xdotool search --name 'Cocon Edit' | tail -1) _GTK_FRAME_EXTENTS | grep -q '= [1-9]'"
 vx "wmctrl -r 'Cocon Edit' -b add,maximized_vert,maximized_horz" >/dev/null 2>&1; sleep 1
 vx "cocon-dash --overview" >/dev/null 2>&1; sleep 3
 check "the overview window is shown" vx "xdotool search --onlyvisible --name '^Cocon Dash\$'"
@@ -135,6 +142,30 @@ im = Image.open('$OUT/overview.png').convert('L')
 w, h = im.size
 sys.exit(ImageStat.Stat(im.crop((40, int(h * 0.78), w - 40, int(h * 0.92)))).mean[0] >= 70)"
 vx "cocon-dash --hide; wmctrl -c 'Cocon Edit'" >/dev/null 2>&1; sleep 1
+# the panel's start button: Activities, the overview first (patch 0024)
+vx "xdotool mousemove 26 14 click 1" >/dev/null 2>&1; sleep 2
+python3 "$HERE/qmp.py" "$QMP_SOCK" screendump "$OUT/activities.png" >/dev/null 2>&1
+check "the panel's start button opens the overview (dark, not the app grid)" \
+  python3 -c "
+import sys
+from PIL import Image, ImageStat
+im = Image.open('$OUT/activities.png').convert('L')
+w, h = im.size
+sys.exit(ImageStat.Stat(im.crop((40, int(h * 0.78), w - 40, int(h * 0.92)))).mean[0] >= 70)"
+vx "xdotool mousemove 26 14 click 1" >/dev/null 2>&1; sleep 1
+check "a second click closes it" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
+# park the pointer on the desktop: the touchpad tap check clicks where it is
+vx "xdotool mousemove 640 400" >/dev/null 2>&1
+# arrow keys in the app grid (patch 0024): Down chooses the first tile,
+# Up goes back to the text, Right moves along the row, Enter launches the
+# chosen tile. "terminal" finds Remote Connection, Settings and Xfce
+# Terminal, in that order: the third tile is the terminal.
+vx "pkill -x xfce4-terminal; cocon-dash --toggle" >/dev/null 2>&1; sleep 2
+vx "xdotool type --delay 60 terminal; sleep 0.5; xdotool key Down Up Down Right Right Return" >/dev/null 2>&1
+check "app grid: arrow keys and Enter launch the chosen app" \
+  wait_for 10 vx "xdotool search --onlyvisible --class xfce4-terminal"
+vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
+
 # the theme's icons and Adwaita's symbolic ones are SVG files
 check "the SVG icon loader is installed (librsvg2-common)" \
   vssh "grep -q svg /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache"
