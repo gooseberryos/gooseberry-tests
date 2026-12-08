@@ -14,6 +14,37 @@ if grep -q gooseberry <<<"$OBCONF" || ! vssh "test -e ~/.config/openbox/rc.xml";
 else fail "Openbox reads the Gooseberry rc.xml" "$OBCONF"; fi
 check "Openbox theme is Gooseberry" vx "xprop -root _OB_THEME | grep -q '\"Gooseberry\"'"
 
+# ---------- app grid entries ----------
+# The entries the app grid shows: for each desktop file id the first file
+# in XDG_DATA_DIRS wins (the Gooseberry overrides come first), without
+# NoDisplay/Hidden entries and those meant only for other desktops.
+vssh 'cat > /tmp/apps.sh' <<'EOF'
+seen=" "
+IFS=:; for d in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+  for f in "$d"/applications/*.desktop; do
+    [ -f "$f" ] || continue
+    id=${f##*/}
+    case "$seen" in *" $id "*) continue;; esac
+    seen="$seen$id "
+    grep -qE '^(NoDisplay|Hidden)=true' "$f" && continue
+    o=$(sed -n 's/^OnlyShowIn=//p' "$f" | head -1)
+    [ -n "$o" ] && case ";$o" in *";$XDG_CURRENT_DESKTOP;"*) ;; *) continue;; esac
+    n=$(sed -n 's/^NotShowIn=//p' "$f" | head -1)
+    [ -n "$n" ] && case ";$n" in *";$XDG_CURRENT_DESKTOP;"*) continue;; esac
+    echo "$id"
+  done
+done
+EOF
+APPS="$(vx 'sh /tmp/apps.sh' 2>/dev/null | sort)"
+echo "$APPS" > "$OUT/app-grid.txt"
+check "XDG_DATA_DIRS starts with /usr/share/gooseberry in the session" \
+  vx 'case "$XDG_DATA_DIRS" in /usr/share/gooseberry:*) exit 0;; *) echo "XDG_DATA_DIRS=$XDG_DATA_DIRS"; exit 1;; esac'
+HIDDEN_SHOWN=$(grep -xE 'picom|obconf|vim|zutty|xfce4-terminal-settings|cocon-terminal|cocon-ctrl' <<<"${APPS//.desktop/}" | tr '\n' ' ')
+if [ -z "$HIDDEN_SHOWN" ]; then pass "app grid hides tools and duplicate entries" "$(wc -l <<<"$APPS") entries"
+else fail "app grid hides tools and duplicate entries" "shown: $HIDDEN_SHOWN"; fi
+check "app grid shows Xfce Terminal and Firefox" \
+  bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx firefox-esr.desktop '$OUT/app-grid.txt'"
+
 # ---------- compositor ----------
 vssh 'cat > /tmp/cmowner.py' <<'EOF'
 # exit 0 when a compositor holds _NET_WM_CM_S0
