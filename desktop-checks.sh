@@ -27,6 +27,7 @@ IFS=:; for d in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
     case "$seen" in *" $id "*) continue;; esac
     seen="$seen$id "
     grep -qE '^(NoDisplay|Hidden)=true' "$f" && continue
+    grep -qx 'X-Cocon-AppGrid=false' "$f" && continue
     o=$(sed -n 's/^OnlyShowIn=//p' "$f" | head -1)
     [ -n "$o" ] && case ";$o" in *";$XDG_CURRENT_DESKTOP;"*) ;; *) continue;; esac
     n=$(sed -n 's/^NotShowIn=//p' "$f" | head -1)
@@ -39,9 +40,13 @@ APPS="$(vx 'sh /tmp/apps.sh' 2>/dev/null | sort)"
 echo "$APPS" > "$OUT/app-grid.txt"
 check "XDG_DATA_DIRS starts with /usr/share/gooseberry in the session" \
   vx 'case "$XDG_DATA_DIRS" in /usr/share/gooseberry:*) exit 0;; *) echo "XDG_DATA_DIRS=$XDG_DATA_DIRS"; exit 1;; esac'
-HIDDEN_SHOWN=$(grep -xE 'picom|obconf|vim|zutty|xfce4-terminal-settings|cocon-terminal|cocon-ctrl' <<<"${APPS//.desktop/}" | tr '\n' ' ')
+HIDDEN_SHOWN=$(grep -xE 'picom|obconf|vim|zutty|xfce4-terminal-settings|cocon-terminal|cocon-ctrl|cocon-trash|cocon-logout' <<<"${APPS//.desktop/}" | tr '\n' ' ')
 if [ -z "$HIDDEN_SHOWN" ]; then pass "app grid hides tools and duplicate entries" "$(wc -l <<<"$APPS") entries"
 else fail "app grid hides tools and duplicate entries" "shown: $HIDDEN_SHOWN"; fi
+check "app grid names: Files, Settings, Image Viewer, Text Editor" \
+  vssh "grep -qx Name=Files /usr/share/applications/cocon-files.desktop && grep -qx Name=Settings /usr/share/applications/cocon-prefs.desktop && grep -qx 'Name=Image Viewer' /usr/share/applications/cocon-image.desktop && grep -qx 'Name=Text Editor' /usr/share/applications/cocon-edit.desktop"
+check "icon theme Gooseberry has the green Cocon icons" \
+  vssh "grep -q '#55a845' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && ! grep -qi '#f09609' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && grep -qx 'gtk-icon-theme-name=Gooseberry' /etc/xdg/gtk-3.0/settings.ini"
 check "app grid shows Xfce Terminal and Firefox" \
   bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx firefox-esr.desktop '$OUT/app-grid.txt'"
 
@@ -115,7 +120,7 @@ done
 xs() { vx "python3 -c 'import gi; gi.require_version(\"Gtk\",\"3.0\"); from gi.repository import Gtk; print(Gtk.Settings.get_default().get_property(\"$1\"))'" 2>/dev/null; }
 check_xs() { local v; v="$(xs "$1")"; if [ "$v" = "$2" ]; then pass "XSETTINGS $1 = $2"; else fail "XSETTINGS $1 = $2" "'$v'"; fi; }
 check_xs gtk-theme-name Gooseberry
-check_xs gtk-icon-theme-name Adwaita
+check_xs gtk-icon-theme-name Gooseberry
 check_xs gtk-font-name "Cantarell 11"
 check_xs gtk-cursor-theme-name Adwaita
 check "Cantarell font installed" vssh "fc-match Cantarell | grep -q Cantarell"
