@@ -5,8 +5,14 @@
 #
 #   ./site-shots.sh [OUTDIR]     default $WORK/site-shots-<date>
 #
-# Scenes: light desktop (Files and Terminal) and dark desktop (same
-# windows, dark mode). Everything shown is the real session: no editing.
+# Scenes (all at 1920x1080):
+#   desktop        mixed mode (the default): Files in Pictures, Image Viewer
+#   desktop-light  light mode: Text Editor with a note, Files in Documents
+#   desktop-dark   dark mode: Terminal with fastfetch, Image Viewer
+#   apps           the app grid over the desktop
+#   locked         the lock screen
+# The pictures are drawn by site-pictures.py. Everything shown is the real
+# session: no editing.
 # The greeter keeps the size it started with, so the 1280x800 greeter
 # and boot splash screenshots of run.sh are used for those.
 set -uo pipefail
@@ -39,41 +45,110 @@ shot() { qmp screendump "$OUTDIR/$1.png" && log "saved $1.png"; }
 wait_for() { local t=$1; shift; local end=$((SECONDS+t)); until "$@" >/dev/null 2>&1; do
   [ $SECONDS -ge $end ] && return 1; sleep 2; done; }
 
-# a neutral host name in the shell prompt
-vsudo "hostnamectl hostname gooseberry; sed -i 's/cocon-test/gooseberry/g' /etc/hosts" >/dev/null 2>&1
+# a neutral host name in the shell prompt and a neutral user name
+vsudo "hostnamectl hostname gooseberry; sed -i 's/cocon-test/gooseberry/g' /etc/hosts; \
+  chfn -f 'Sam Green' $TRY_USER" >/dev/null 2>&1
+# fastfetch for the terminal scene (needs the network; free -h otherwise)
+vsudo "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q fastfetch" >"$OUTDIR/apt.log" 2>&1
 
 # ---------- log in ----------
 qmp type "$TRY_PASS\\n"
 wait_for 60 vssh "pgrep -u $TRY_USER -x cocon-panel" || { echo "no session"; exit 1; }
 sleep 8
 vx "xrandr -s ${W}x${H}" >/dev/null 2>&1
-vx "pkill -x cocon-welcome" >/dev/null 2>&1
-vssh "xdg-user-dirs-update 2>/dev/null; mkdir -p Documents Music Pictures Videos Downloads Projects; \
-  printf 'Shopping\n- gooseberries\n- bread\n' > Documents/notes.txt" >/dev/null 2>&1
+vx "pkill -x cocon-welcome; pkill -x cocon-lock-watc; xset s off -dpms" >/dev/null 2>&1
+
+# ---------- content: pictures, documents ----------
+PICS=$(mktemp -d); python3 "$HERE/site-pictures.py" "$PICS" >/dev/null
+vssh "xdg-user-dirs-update 2>/dev/null; mkdir -p Documents Music Pictures Videos Downloads Projects" >/dev/null 2>&1
+tar -C "$PICS" -cf - . | vssh "tar -C Pictures -xf -"; rm -rf "$PICS"
+vssh "cat > Documents/weekend-trip.md" <<'NOTE'
+# Weekend trip
+
+## Saturday
+- Train at 8:40, platform 3
+- Walk the ridge path to the lake (about 12 km)
+- Lunch by the old mill
+
+## Sunday
+- Sunrise from the hill, if the sky is clear
+- Market in town: gooseberries, bread, cheese
+- Back home by 18:00
+
+## Pack
+- Rain jacket, water bottle, camera
+- Charger and a paper map
+NOTE
+vssh "printf 'Ideas for the garden\n' > Documents/garden.txt; printf 'Budget\n' > Documents/budget.txt; \
+  printf 'Reading list\n' > Documents/reading-list.txt" >/dev/null 2>&1
 sleep 4
 
-# Files at home, Terminal beside it
-vx "nohup cocon-files \$HOME >/dev/null 2>&1 &"
-wait_for 20 vx "xdotool search --onlyvisible --classname cocon-files"
-FILES=$(vx "xdotool search --onlyvisible --classname cocon-files | tail -1")
-vx "xdotool windowsize $FILES 1180 640 windowmove $FILES 190 110"
-vx "nohup x-terminal-emulator >/dev/null 2>&1 &"
-sleep 4
-TERM_ID=$(vx "xdotool getactivewindow")
-vx "xdotool windowsize $TERM_ID 840 330 windowmove $TERM_ID 1000 610"
-sleep 1
-vx "xdotool type --delay 40 'free -h'; xdotool key Return"
+# open a program, print the id of its first new window
+START='before=$(wmctrl -l | cut -d" " -f1 | sort)
+nohup sh -c "$1" >/dev/null 2>&1 &
+for i in $(seq 1 200); do
+  new=$(comm -13 <(echo "$before") <(wmctrl -l | cut -d" " -f1 | sort) | head -1)
+  [ -n "$new" ] && { sleep 1; echo $((new)); exit 0; }
+  sleep 0.1
+done'
+vssh "cat > /tmp/start.sh" <<<"$START"
+open_win() { vx "bash /tmp/start.sh $(printf '%q' "$1")"; }
+place() { vx "xdotool windowsize $1 $2 $3 windowmove $1 $4 $5" >/dev/null 2>&1; }
+close_all() { for w in "$@"; do vx "xdotool windowclose $w" >/dev/null 2>&1; done; sleep 2; }
 # pointer out of the way: no hover effect or tooltip in the pictures
-vx "xdotool mousemove 1918 1078"
-sleep 3
-shot desktop-light
+pointer_away() { vx "xdotool mousemove 1918 1078" >/dev/null 2>&1; sleep 2; }
+theme() { vx "cocon-ctrl --theme $1" >/dev/null 2>&1; sleep 8; }
 
-# ---------- dark mode ----------
-vx "cocon-ctrl --theme dark" >/dev/null 2>&1
-sleep 8
+# ---------- desktop: mixed mode, Files in Pictures and Image Viewer ----------
+FILES=$(open_win "cocon-files \$HOME/Pictures")
+place "$FILES" 980 520 150 120
+VIEW=$(open_win "cocon-image \$HOME/Pictures/meadow.jpg")
+place "$VIEW" 900 600 900 380
+pointer_away
+shot desktop
+close_all "$FILES" "$VIEW"
+
+# ---------- light mode: Text Editor and Files ----------
+theme light
+FILES=$(open_win "cocon-files \$HOME/Documents")
+place "$FILES" 900 560 160 110
+EDIT=$(open_win "cocon-edit \$HOME/Documents/weekend-trip.md")
+place "$EDIT" 880 700 880 300
+pointer_away
+shot desktop-light
+close_all "$FILES" "$EDIT"
+
+# ---------- dark mode: Terminal and Image Viewer ----------
+theme dark
+VIEW=$(open_win "cocon-image \$HOME/Pictures/night.jpg")
+place "$VIEW" 940 620 160 110
+TERM_ID=$(open_win "x-terminal-emulator")
+place "$TERM_ID" 860 540 960 470
+sleep 1
+if vssh "command -v fastfetch" >/dev/null 2>&1; then
+  vx "xdotool type --delay 30 'clear; fastfetch --logo none -s title:separator:os:kernel:de:wm:theme:icons:font:terminal:memory:disk:break:colors'; xdotool key Return"
+else
+  vx "xdotool type --delay 30 'free -h'; xdotool key Return"
+fi
+pointer_away
 shot desktop-dark
-vx "cocon-ctrl --theme light" >/dev/null 2>&1
+close_all "$VIEW" "$TERM_ID"
+
+# ---------- the app grid (mixed mode) ----------
+theme mixed
+vx "cocon-dash --toggle" >/dev/null 2>&1
+sleep 3
+pointer_away
+shot apps
+vx "cocon-dash --hide" >/dev/null 2>&1
+sleep 2
+
+# ---------- lock screen ----------
+vx "(cocon-lock >/dev/null 2>&1 &)"
 sleep 4
+shot locked
+qmp type "$TRY_PASS\\n"
+sleep 3
 
 log "Done: $OUTDIR"
 ls -1 "$OUTDIR"/*.png
