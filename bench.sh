@@ -39,8 +39,8 @@ INTERVAL="${INTERVAL:-10}"
 DEB="${DEB:-$(ls -t "$(dirname "$HERE")"/cocon/dist/cocon_*_amd64.deb 2>/dev/null | head -1)}"
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
 IMG_NAME="debian-13-generic-amd64.qcow2"
-USER_NAME=tester
-USER_PASS=cocontest1
+USER_NAME=gooseberry
+USER_PASS=tour
 DESKTOPS=("$@")
 [ ${#DESKTOPS[@]} -gt 0 ] || DESKTOPS=(cocon lxqt lxqt-core)
 

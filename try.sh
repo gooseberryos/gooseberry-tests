@@ -14,7 +14,7 @@
 #   ./try.sh ssh [COMMAND]     shell (or one command) in the VM as the test user
 #   ./try.sh stop              shut the VM down and delete its disk
 #
-# Login: tester / cocontest1 (sudo works with the same password).
+# Login: gooseberry / tour (sudo works with the same password).
 # Uses the newest ../cocon/dist/cocon_*.deb and ../gooseberry-desktop/dist
 # packages; build those first. Nothing is installed on this computer.
 # Environment as in run.sh (WORK, MEM, CPUS, BROWSER).

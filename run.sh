@@ -55,8 +55,8 @@ fi
 CPUS="${CPUS:-2}"
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
 IMG_NAME="debian-13-generic-amd64.qcow2"
-USER_NAME=tester
-USER_PASS=cocontest1
+USER_NAME=gooseberry
+USER_PASS=tour
 
 if [ -n "${APT_REPO:-}" ]; then
   APT_KEY="${APT_KEY:-$APT_REPO/gooseberry-archive-keyring.asc}"

@@ -26,8 +26,8 @@ APT_REPO=https://gooseberryos.github.io/apt ./run.sh --desktop   # install from 
 1. Downloads the Debian 13 generic cloud image once, checks its SHA512
    sum and caches it in `$WORK` (default `/var/tmp/gooseberry-vm`).
 2. Boots a fresh copy-on-write disk with KVM. cloud-init gets its
-   settings from a small local HTTP server: user `tester`, password
-   `cocontest1`, in group `sudo`, plus an SSH key for the script.
+   settings from a small local HTTP server: user `gooseberry`, password
+   `tour`, in group `sudo`, plus an SSH key for the script.
 3. Installs Xorg, a few test tools (xdotool, x11-utils), a browser
    (`BROWSER=firefox-esr` by default, `BROWSER=` for none) and the
    package with its recommended packages.
@@ -110,7 +110,7 @@ laptops (EFI framebuffer, then simpledrm, then the real DRM driver).
 packages (`run.sh --desktop` with `GUI=1 MANUAL=1`), opens its window
 full screen (Ctrl+Alt+F for a window) and stops at the login screen,
 leaving the VM running. Log in as
-`tester` / `cocontest1`.
+`gooseberry` / `tour`.
 
 | Command | What it does |
 | --- | --- |
