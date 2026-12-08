@@ -228,6 +228,7 @@ check "cocon-dm unit shipped but not enabled" vssh "[ \"\$(systemctl is-enabled 
 check "PAM services present" vssh "test -f /etc/pam.d/cocon-dm -a -f /etc/pam.d/cocon-dm-autologin"
 check "wallpapers present" vssh "test -f /usr/share/cocon/wallpapers/slitaz-dark.jpg"
 check "x-terminal-emulator available" vssh "test -x \"\$(readlink -f /usr/bin/x-terminal-emulator)\""
+[ "$DESKTOP" = 1 ] && check "x-terminal-emulator is xfce4-terminal" vssh "[ \"\$(readlink -f /usr/bin/x-terminal-emulator)\" = /usr/bin/xfce4-terminal.wrapper ]"
 
 # ---------- make cocon-dm the display manager, reboot ----------
 vsudo "echo /usr/bin/cocon-dm > /etc/X11/default-display-manager; systemctl enable cocon-dm" \
@@ -235,10 +236,16 @@ vsudo "echo /usr/bin/cocon-dm > /etc/X11/default-display-manager; systemctl enab
 check "cocon-dm enabled as display-manager.service" \
   vssh "[ \"\$(readlink -f /etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
 if [ "$DESKTOP" = 1 ]; then
-  # The cloud image sends the console to the serial port too, which a
-  # laptop does not: keep Plymouth on the screen only, as there.
-  vsudo "echo 'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles\"' \
+  # The cloud image sends the console to the serial port too and skips
+  # the GRUB menu, which a laptop does not: keep Plymouth on the screen
+  # only and show the (themed) menu for 2 seconds on the screen, as there.
+  vsudo "printf '%s\n' \
+    'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles\"' \
+    'GRUB_TIMEOUT=2' 'GRUB_TIMEOUT_STYLE=menu' 'unset GRUB_TERMINAL' \
+    'GRUB_TERMINAL_INPUT=\"console serial\"' 'GRUB_TERMINAL_OUTPUT=gfxterm' \
     > /etc/default/grub.d/zz-gooseberry-test.cfg && update-grub" >>"$OUT/run.log" 2>&1
+  check "GRUB uses the gooseberry theme" vsudo "grep -q 'theme=.*/boot/grub/themes/gooseberry/theme.txt' /boot/grub/grub.cfg && test -f /boot/grub/themes/gooseberry/background.jpg"
+  check "GRUB hides the Loading lines" vsudo "grep -q 'set color_normal=black/black' /boot/grub/grub.cfg"
 fi
 log "Rebooting the VM"
 # Boot recorded as screenshots, every half second, until the greeter is up
@@ -267,21 +274,23 @@ if [ "$DESKTOP" = 1 ]; then
   # Xorg keeps the splash image (-background none) only with glamor; a
   # VM display without it shows black until the greeter draws
   if vsudo "grep -q 'glamor initialized' /var/log/Xorg.0.log"; then MAX_BLACK=0; else MAX_BLACK=1; fi
-  MAX_BLACK=$MAX_BLACK python3 "$HERE/bootframes.py" "$FRAMES" > "$FRAMES/report.txt" 2>&1
+  GRUB=1 MAX_BLACK=$MAX_BLACK python3 "$HERE/bootframes.py" "$FRAMES" > "$FRAMES/report.txt" 2>&1
   rc=$?
   cat "$FRAMES/report.txt" >> "$OUT/run.log"
   first=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\1/p' "$FRAMES/report.txt")
   last=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\2/p' "$FRAMES/report.txt")
   next=$(sed -n 's/^first=\([0-9]*\) last=\([0-9]*\) next=\([0-9]*\)$/\3/p' "$FRAMES/report.txt")
   frame() { ls "$FRAMES"/frame-*.png | sed -n "$(( $1 + 1 ))p"; }
+  grubf=$(sed -n 's/^grub=\([0-9]*\)$/\1/p' "$FRAMES/report.txt")
+  [ -n "$grubf" ] && cp "$(frame "$grubf")" "$OUT/00-grub.png"
   if [ -n "$first" ]; then
     cp "$(frame $(( (first + last) / 2 )))" "$OUT/00a-boot-splash.png"
     cp "$(frame "$next")" "$OUT/00b-after-splash.png"
   fi
   if [ $rc -ne 1 ]; then pass "boot splash: logo and progress bar" "$(grep -o '^[0-9]* splash frames' "$FRAMES/report.txt")"
   else fail "boot splash: logo and progress bar" "see boot/report.txt"; fi
-  if [ $rc -eq 0 ]; then pass "boot splash: no console or black frame before the greeter"
-  else fail "boot splash: no console or black frame before the greeter" "$(tail -1 "$FRAMES/report.txt")"; fi
+  if [ $rc -eq 0 ]; then pass "boot: themed GRUB menu, no text up to the splash, no console or black frame before the greeter"
+  else fail "boot: themed GRUB menu, no text up to the splash, no console or black frame before the greeter" "$(tail -1 "$FRAMES/report.txt")"; fi
   check "kernel command line has quiet splash" vssh "grep -qw splash /proc/cmdline && grep -qw quiet /proc/cmdline"
   check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"
   check "initramfs holds the gooseberry theme" vsudo 'lsinitramfs /boot/initrd.img-$(uname -r) | grep -q plymouth/themes/gooseberry/watermark.png'

@@ -4,6 +4,8 @@
   bootframes.py DIR
 
 Each frame is classified:
+  grub     the themed GRUB menu: the green highlight of the first entry
+           spans the middle of the screen at about 0.36 of its height
   splash   the Gooseberry Plymouth boot splash: black screen, green logo
            in the middle, the progress bar track below it
   logo     the logo without the progress bar (shutdown or reboot splash)
@@ -13,7 +15,10 @@ Each frame is classified:
   other    anything else
 
 The boot splash must show, and from its first frame on the screen may
-only go splash -> greeter: no black or console frame in between. The
+only go splash -> greeter: no black or console frame in between. When
+the GRUB menu shows (GRUB=1 in the environment: it must), the frames
+between it and the splash may only be black: no "Loading Linux" or
+other text. The
 first frame after the last splash frame must be the greeter (X keeps the
 splash image until the greeter draws over it).
 
@@ -60,6 +65,16 @@ def classify(path):
             if 35 < r < 240 and abs(r - g) < 14 and abs(g - b) < 14:
                 bar += 1
 
+    # the GRUB menu highlight, left of the logo column (the splash has
+    # nothing there)
+    hl = 0
+    for y in range(int(H * 0.34), int(H * 0.47)):
+        for x in range(int(W * 0.28), int(W * 0.38)):
+            r, g, b = px[x, y]
+            if g > 70 and g > r + 15 and g > b + 15:
+                hl += 1
+    if hl > 40:
+        return 'grub'
     if dark_ratio > 0.9 and green > 40:
         return 'splash' if bar >= 6 else 'logo'
     if dark_ratio > 0.995:
@@ -86,6 +101,18 @@ def main():
         print('no boot splash frame')
         return 1
     first, last = splash[0], splash[-1]
+    grub = [i for i, k in enumerate(kinds[:first]) if k == 'grub']
+    if os.environ.get('GRUB') == '1':
+        if not grub:
+            print('no GRUB menu frame before the splash')
+            return 2
+        g = grub[-1]
+        print(f'grub={g}')
+        text = [i for i in range(g + 1, first) if kinds[i] not in ('black', 'bad')]
+        if text:
+            print('not black between GRUB and the splash: '
+                  + ', '.join(f'{frames[i]} ({kinds[i]})' for i in text))
+            return 2
     nxt = last + 1 if last + 1 < len(kinds) else last
     bad = [i for i in range(first, last + 1) if kinds[i] not in ('splash', 'logo', 'bad')]
     after = kinds[nxt] if nxt != last else 'none'

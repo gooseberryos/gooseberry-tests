@@ -64,6 +64,9 @@ wait_for 20 composited
 # Recorded at 25 frames a second: the grid must not show at another
 # width (fewer columns) and then jump.
 vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+# pointer in a corner: a tile under it fades in its hover highlight and
+# tooltip, which is not a layout change
+vx "xdotool mousemove $((ROOT_W - 1)) $((ROOT_H - 1))" >/dev/null 2>&1
 for n in 1 2; do
   python3 "$HERE/record.py" "$QMP_SOCK" "$OUT/dash-open-$n" 2.5 >/dev/null 2>&1 &
   rec=$!; sleep 0.5
@@ -92,25 +95,48 @@ wall_mean() {
   shot "$1" >/dev/null
   convert "$OUT/$1.png" -crop 200x120+$((ROOT_W - 300))+$((ROOT_H / 2)) -colorspace Gray -format '%[fx:int(mean*255)]' info: 2>/dev/null
 }
-L="$(wall_mean 12-light-mode)"
-if [ -n "$L" ] && [ "$L" -gt 180 ]; then pass "light mode: the light Gooseberry wallpaper is shown" "brightness $L"
-else fail "light mode: the light Gooseberry wallpaper is shown" "brightness $L"; fi
-# GNOME-like: the top bar and the dock stay dark in light mode (patch 0017)
+# Three modes (patch 0019): mixed, the default (light windows, dark top
+# bar, dock and wallpaper), light and dark.
 area_mean() {
   convert "$OUT/$1.png" -crop "$2" -colorspace Gray -format '%[fx:int(mean*255)]' info: 2>/dev/null
 }
-P="$(area_mean 12-light-mode 200x18+$((ROOT_W - 500))+6)"
-if [ -n "$P" ] && [ "$P" -lt 50 ]; then pass "light mode: the top bar stays dark" "brightness $P"
-else fail "light mode: the top bar stays dark" "brightness $P"; fi
-K="$(area_mean 12-light-mode 30x200+10+$((ROOT_H - 320)))"
-if [ -n "$K" ] && [ "$K" -lt 100 ]; then pass "light mode: the dock stays dark, translucent" "brightness $K"
-else fail "light mode: the dock stays dark, translucent" "brightness $K"; fi
+bar_mean() { area_mean "$1" "200x18+$((ROOT_W - 500))+6"; }
+dock_mean() { area_mean "$1" "30x200+10+$((ROOT_H - 320))"; }
+in_range() { [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+mode_shot() { # NAME LABEL WALL_MIN WALL_MAX BAR_MIN BAR_MAX DOCK_MIN DOCK_MAX
+  local w p k
+  # the windows of earlier checks aside: the wallpaper must be seen
+  vx "wmctrl -k on" >/dev/null 2>&1; sleep 2
+  w="$(wall_mean "$1")"; p="$(bar_mean "$1")"; k="$(dock_mean "$1")"
+  vx "wmctrl -k off" >/dev/null 2>&1
+  if in_range "$w" "$3" "$4"; then pass "$2: wallpaper" "brightness $w"; else fail "$2: wallpaper" "brightness $w"; fi
+  if in_range "$p" "$5" "$6"; then pass "$2: top bar" "brightness $p"; else fail "$2: top bar" "brightness $p"; fi
+  if in_range "$k" "$7" "$8"; then pass "$2: dock" "brightness $k"; else fail "$2: dock" "brightness $k"; fi
+}
+mode_shot 12-mixed-mode "mixed mode (default): dark wallpaper, dark top bar and dock" 0 70 0 50 0 100
+check "the panel and the dock use the dark variant by default" \
+  vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
+
+log "Light mode"
+vx "cocon-ctrl --theme light" >>"$OUT/run.log" 2>&1
+check "light mode: panel and dock follow the theme" \
+  vssh "grep -qx 'style=theme' ~/.config/cocon/panel.conf && grep -qx 'style=theme' ~/.config/cocon/dock.conf"
+check "light mode: the light Gooseberry wallpaper is set" \
+  vssh "grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-light.jpg' ~/.config/cocon/files.conf"
+sleep 4
+mode_shot 12b-light-mode "light mode: light wallpaper, light top bar and dock" 180 255 150 255 130 255
+
+# light -> mixed keeps the GTK theme: the panel and the dock must follow
+# their files alone (written by renaming a temporary file over them)
+log "Mixed mode from light mode"
+vx "cocon-ctrl --theme mixed" >>"$OUT/run.log" 2>&1
+sleep 4
+mode_shot 12c-mixed-from-light "mixed mode from light mode" 0 70 0 50 0 100
+
 # slim dock as GNOME's dash-to-dock: 32-pixel icons, about 50 pixels wide
 DW="$(dock_geo | awk '{print $4}')"
 if [ -n "$DW" ] && [ "$DW" -ge 44 ] && [ "$DW" -le 56 ]; then pass "slim dock: 44 to 56 pixels wide" "${DW} px"
 else fail "slim dock: 44 to 56 pixels wide" "'$DW'"; fi
-check "the panel and the dock use the dark variant" \
-  vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
 
 # ---------- dark mode and accent (cocon-ctrl, patch 0015) ----------
 log "Dark mode"
@@ -124,16 +150,14 @@ check "dark mode: prefer-dark-theme set" vssh "grep -qx 'gtk-application-prefer-
 check "dark mode: the dark Gooseberry wallpaper is set" \
   vssh "grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-dark.jpg' ~/.config/cocon/files.conf"
 sleep 3
-D="$(wall_mean 13-dark-mode)"
-if [ -n "$D" ] && [ "$D" -lt 60 ]; then pass "dark mode: the desktop is dark" "brightness $D"
-else fail "dark mode: the desktop is dark" "brightness $D"; fi
+mode_shot 13-dark-mode "dark mode: dark wallpaper, dark top bar and dock" 0 60 0 60 0 100
 
 log "Accent colour"
 vx "cocon-ctrl --accent '#3584e4'" >>"$OUT/run.log" 2>&1
 if wait_for 20 is_xs Gooseberry-Dark-3584e4; then pass "accent: theme copy Gooseberry-Dark-3584e4 in use"
 else fail "accent: theme copy Gooseberry-Dark-3584e4 in use" "'$(xs gtk-theme-name)'"; fi
 check "accent: the copy uses the new colour, not the berry" \
-  vssh "f=~/.themes/Gooseberry-Dark-3584e4/gtk-3.0/gtk.css; grep -q '#3584e4' \$f && ! grep -q '#9ad673' \$f"
+  vssh "f=~/.themes/Gooseberry-Dark-3584e4/gtk-3.0/gtk.css; grep -q '#3584e4' \$f && ! grep -q '#2f7432' \$f"
 check "accent: the Openbox theme is recoloured too" \
   vssh "grep -q 'menu.items.active.bg.color: #3584e4' ~/.themes/Gooseberry-Dark-3584e4/openbox-3/themerc"
 shot 14-dark-blue-accent
@@ -142,11 +166,15 @@ if wait_for 20 is_xs Gooseberry-Dark; then pass "accent: back to the Gooseberry 
 else fail "accent: back to the Gooseberry accent" "'$(xs gtk-theme-name)'"; fi
 check "accent: default removes the accent key" vssh "! grep -q '^accent=' ~/.config/cocon/ctrl.conf 2>/dev/null"
 
-vx "cocon-ctrl --theme light" >>"$OUT/run.log" 2>&1
-if wait_for 20 is_xs Gooseberry; then pass "light mode again: GTK theme Gooseberry"
-else fail "light mode again: GTK theme Gooseberry" "'$(xs gtk-theme-name)'"; fi
-check "light mode again: the light wallpaper is back" \
-  vssh "grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-light.jpg' ~/.config/cocon/files.conf"
+vx "cocon-ctrl --theme mixed" >>"$OUT/run.log" 2>&1
+if wait_for 20 is_xs Gooseberry; then pass "mixed mode again: GTK theme Gooseberry"
+else fail "mixed mode again: GTK theme Gooseberry" "'$(xs gtk-theme-name)'"; fi
+check "mixed mode again: dark panel and dock, dark wallpaper" \
+  vssh "grep -qx 'style=dark' ~/.config/cocon/panel.conf && grep -qx 'style=dark' ~/.config/cocon/dock.conf && grep -qx 'wallpaper=/usr/share/backgrounds/gooseberry/gooseberry-dark.jpg' ~/.config/cocon/files.conf"
+check "the light wallpaper is kept for light mode" \
+  vssh "grep -qx 'wallpaper-light=/usr/share/backgrounds/gooseberry/gooseberry-light.jpg' ~/.config/cocon/files.conf"
+sleep 3
+mode_shot 12d-mixed-again "mixed mode again" 0 70 0 50 0 100
 
 # ---------- touchpad: virtual multi-touch clickpad (uinput) ----------
 log "Virtual touchpad"
