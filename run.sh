@@ -82,6 +82,17 @@ log()  { echo "[$(date +%T)] $*" | tee -a "$OUT/run.log"; }
 pass() { PASSED=$((PASSED+1)); echo "PASS  $1${2:+  ($2)}" | tee -a "$REPORT"; }
 fail() { FAILED=$((FAILED+1)); echo "FAIL  $1${2:+  ($2)}" | tee -a "$REPORT"; }
 check() { local name="$1"; shift; if "$@" >>"$OUT/run.log" 2>&1; then pass "$name"; else fail "$name"; fi; }
+# a screenshot shows a picture (the blurred wallpaper), not a flat
+# colour: the spread of its grey levels away from the centre
+has_picture() { python3 - "$OUT/$1.png" <<'PY'
+import sys
+from PIL import Image, ImageStat
+im = Image.open(sys.argv[1]).convert('L')
+w, h = im.size
+band = im.crop((0, int(h * 0.50), int(w * 0.30), int(h * 0.85)))
+sys.exit(0 if ImageStat.Stat(band).stddev[0] > 3 else 1)
+PY
+}
 die()  { log "ERROR: $*"; cleanup; exit 1; }
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
@@ -141,7 +152,7 @@ cat > "$RUN/seed/user-data" <<EOF
 #cloud-config
 users:
   - name: $USER_NAME
-    gecos: Cocon Tester
+    gecos: Gooseberry Tester
     groups: [sudo, audio, video, plugdev]
     shell: /bin/bash
     lock_passwd: false
@@ -161,9 +172,18 @@ HTTP_PID=$!
 
 # ---------- boot ----------
 DISPLAY_OPT=(-display none)
+# The guest picks its screen size from the virtual card's EDID: 1280x800
+# headless (the size the checks and screenshots expect); with GUI=1 the
+# host's screen size (GUI_RES=WxH to choose), so the window is not
+# stretched to fit.
+VGA_RES=1280x800
 # GUI=1: a window to watch, full screen unless FULLSCREEN=0 (Ctrl+Alt+F
 # leaves and re-enters full screen; the guest is scaled to fit)
 if [ "${GUI:-0}" = 1 ]; then
+  VGA_RES="${GUI_RES:-$(xrandr --current 2>/dev/null | sed -n 's/.* current \([0-9]*\) x \([0-9]*\),.*/\1x\2/p' | head -1)}"
+  case "$VGA_RES" in [0-9]*x[0-9]*) ;; *) VGA_RES=1280x800 ;; esac
+  # the card needs a width in multiples of 8 (1366 shows a skewed picture)
+  VGA_RES="$(( ${VGA_RES%x*} / 8 * 8 ))x${VGA_RES#*x}"
   if [ "${FULLSCREEN:-1}" = 1 ]; then
     DISPLAY_OPT=(-display gtk,full-screen=on,zoom-to-fit=on)
   else
@@ -181,7 +201,7 @@ qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS"
   -drive file="$RUN/disk.qcow2",if=virtio,format=qcow2 \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
   -smbios "type=1,serial=ds=nocloud;s=http://10.0.2.2:$HTTP_PORT/" \
-  -vga std -usb -device usb-tablet "${DISPLAY_OPT[@]}" \
+  -vga none -device "VGA,edid=on,xres=${VGA_RES%x*},yres=${VGA_RES#*x}" -usb -device usb-tablet "${DISPLAY_OPT[@]}" \
   -qmp unix:"$QMP_SOCK",server=on,wait=off \
   -serial file:"$OUT/serial.log" &
 QEMU_PID=$!
@@ -302,6 +322,7 @@ if [ "$DESKTOP" = 1 ]; then
 fi
 sleep 5
 shot 01-greeter
+check "login screen on the Gooseberry background (greeter.conf)" has_picture 01-greeter
 
 # ---------- manual mode (try.sh): stop here, leave the VM running ----------
 if [ "${MANUAL:-0}" = 1 ]; then
@@ -497,6 +518,7 @@ vx "rm -f /tmp/lock.rc; (cocon-lock; echo \$? > /tmp/lock.rc) >/dev/null 2>&1 &"
 sleep 4
 if vssh "pgrep -u $USER_NAME -x cocon-lock" >/dev/null; then pass "cocon-lock locks the screen"; else fail "cocon-lock locks the screen"; fi
 shot 09-locked
+check "lock screen on the Gooseberry background (lock.conf)" has_picture 09-locked
 qmp type "$USER_PASS\\n"
 if wait_for 15 vssh "grep -qx 0 /tmp/lock.rc"; then pass "cocon-lock unlocks with the password"
 else fail "cocon-lock unlocks with the password"; fi
@@ -514,6 +536,14 @@ vssh "cat ~/.cache/cocon-dm-session.log ~/.xsession-errors" > "$OUT/session.log"
 
 # ---------- result ----------
 { echo; echo "Passed: $PASSED  Failed: $FAILED"; echo "Results: $OUT"; } | tee -a "$REPORT"
+# a page with the checks and every screenshot; opened in the browser
+# when there is a desktop to show it on (SHOW=0: do not open)
+if python3 "$HERE/gallery.py" "$OUT" >/dev/null 2>&1; then
+  echo "Screenshots: $OUT/index.html"
+  if [ "${SHOW:-1}" = 1 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    xdg-open "$OUT/index.html" >/dev/null 2>&1 &
+  fi
+fi
 if [ "${KEEP:-0}" = 1 ]; then
   echo "VM left running: ssh ${SSH_OPTS[*]} $USER_NAME@127.0.0.1  (password $USER_PASS)"
   kill "$HTTP_PID" 2>/dev/null
