@@ -212,8 +212,9 @@ if [ "$DESKTOP" = 1 ]; then
   # test tools: virtual touchpad, xinput, XSETTINGS reader, D-Bus monitor
   EXTRA="$EXTRA python3-evdev python3-gi gir1.2-gtk-3.0 xinput dbus-bin"
 fi
+# recommended packages too, as a plain `apt install` gives users (Mesa, SVG loader)
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
-  apt-get install -y -q xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
+  apt-get install -y -q -o APT::Install-Recommends=true xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
     fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA" \
   >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
 # the virtual touchpad must survive the reboot (/tmp is cleared)
