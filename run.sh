@@ -211,6 +211,8 @@ if [ "$DESKTOP" = 1 ]; then
   for f in "${GB_DEBS[@]}"; do EXTRA="$EXTRA /tmp/$(basename "$f")"; done
   # test tools: virtual touchpad, xinput, XSETTINGS reader, D-Bus monitor
   EXTRA="$EXTRA python3-evdev python3-gi gir1.2-gtk-3.0 xinput dbus-bin"
+  # Wi-Fi checks: an access point with DHCP on a virtual radio
+  EXTRA="$EXTRA hostapd dnsmasq-base"
 fi
 # recommended packages too, as a plain `apt install` gives users (Mesa, SVG loader)
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \

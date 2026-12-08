@@ -320,3 +320,60 @@ else fail "update-check: the same count is not told twice"; fi
 check "update-check service runs with the real apt count" \
   vx "systemctl --user start gooseberry-update-check.service && [ \"\$(systemctl --user show -p Result --value gooseberry-update-check.service)\" = success ]"
 vx "pkill -u $USER_NAME -x dbus-monitor" >/dev/null 2>&1
+
+# ---------- Wi-Fi (cocon patch 0022, NetworkManager) ----------
+# Two virtual radios (mac80211_hwsim): wlan0 for NetworkManager, wlan1 an
+# access point (hostapd, WPA2) with DHCP (dnsmasq). The network is joined
+# from the quick settings, as a user does: Networks…, the row, the password.
+log "Wi-Fi"
+WIFI_SSID="Gooseberry Test"; WIFI_PSK="berry-secret-42"
+vsudo "modprobe mac80211_hwsim radios=2" >>"$OUT/run.log" 2>&1
+wait_for 20 vssh "nmcli -t -f DEVICE device | grep -qx wlan1"
+# released by NetworkManager, wlan1 is taken down by wpa_supplicant a
+# moment later: hostapd starts after that
+vsudo "nmcli device set wlan1 managed no; sleep 3
+printf 'interface=wlan1\ndriver=nl80211\nssid=$WIFI_SSID\nhw_mode=g\nchannel=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=$WIFI_PSK\n' > /tmp/ap.conf
+hostapd -B /tmp/ap.conf >/tmp/ap.log 2>&1
+ip addr add 192.168.51.1/24 dev wlan1
+dnsmasq --conf-file=/dev/null --bind-interfaces --interface=wlan1 --except-interface=lo --port=0 --dhcp-range=192.168.51.10,192.168.51.50,1h --pid-file=/tmp/dnsmasq.pid" >>"$OUT/run.log" 2>&1
+check "NetworkManager manages the Wi-Fi radio" vssh "nmcli -t -f DEVICE,TYPE device | grep -qx wlan0:wifi"
+vssh "cat /tmp/ap.log" >>"$OUT/run.log" 2>&1
+# scans are asked as root (ssh is no desktop session for polkit); one
+# asked too soon after another is refused: ask, then read the list
+check "the access point is in range" \
+  wait_for 60 vsudo "nmcli device wifi rescan ifname wlan0 >/dev/null 2>&1; sleep 3; nmcli -t -f SSID device wifi list --rescan no | grep -qx '$WIFI_SSID'"
+vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
+# the quick settings window: Networks… and the switch are at fixed places
+# from its top right corner, the first network row from its top left
+eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
+CX=${X:-0}; CY=${Y:-0}; CW=${WIDTH:-384}
+vx "xdotool mousemove $((CX + CW - 123)) $((CY + 33)) click 1" >/dev/null 2>&1; sleep 4
+shot 18-wifi-networks
+vx "xdotool mousemove $((CX + 112)) $((CY + 84)) click 1" >/dev/null 2>&1; sleep 1
+# the password, looked for in every command line while nmcli joins: the
+# pattern comes from a file, so no command line of the search holds it
+vssh "printf '%s%s' '${WIFI_PSK:0:6}' '${WIFI_PSK:6}' > /tmp/psk.pat"
+vx "xdotool type --delay 30 '$WIFI_PSK'; xdotool key Return" >/dev/null 2>&1
+LEAK=0; NMCLI_SEEN=0
+for i in $(seq 8); do
+  r=$(vssh 'pgrep -x nmcli >/dev/null && echo nmcli; for f in /proc/[0-9]*/cmdline; do tr "\0" " " < $f 2>/dev/null; echo; done | grep -cFf /tmp/psk.pat')
+  case "$r" in nmcli*) NMCLI_SEEN=1;; esac
+  [ "${r##*$'\n'}" != 0 ] && LEAK=1
+  sleep 0.2
+done
+if wait_for 40 vssh "nmcli -t -f DEVICE,STATE,CONNECTION device | grep -qx 'wlan0:connected:$WIFI_SSID'"; then
+  pass "Wi-Fi: WPA2 network joined from the quick settings"
+else fail "Wi-Fi: WPA2 network joined from the quick settings" "$(vssh 'nmcli -t -f DEVICE,STATE,CONNECTION device | grep ^wlan0:')"; fi
+shot 19-wifi-connected
+if [ "$LEAK" = 0 ] && [ "$NMCLI_SEEN" = 1 ]; then pass "Wi-Fi: the password is in no command line (nmcli seen at work)"
+else fail "Wi-Fi: the password is in no command line (nmcli seen at work)" "leak=$LEAK nmcli=$NMCLI_SEEN"; fi
+check "Wi-Fi: the connection is saved, readable by root only" \
+  vsudo "[ \"\$(stat -c %a:%U '/etc/NetworkManager/system-connections/$WIFI_SSID.nmconnection')\" = 600:root ]"
+check "Wi-Fi: NetworkManager reports the network in use and its signal (what the row shows)" \
+  vx "xdotool search --classname cocon-ctrl >/dev/null && nmcli -t -f ACTIVE,SSID,SIGNAL device wifi list --rescan no | grep -q '^yes:$WIFI_SSID:'"
+vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+check "Wi-Fi: the switch turns the radio off" wait_for 10 vssh "nmcli radio wifi | grep -qx disabled"
+vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+check "Wi-Fi: on again, the saved network is joined without a password" \
+  wait_for 40 vssh "nmcli -t -f DEVICE,STATE,CONNECTION device | grep -qx 'wlan0:connected:$WIFI_SSID'"
+vx "cocon-ctrl --hide" >/dev/null 2>&1
