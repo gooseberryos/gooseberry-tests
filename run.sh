@@ -302,6 +302,9 @@ if [ -n "$INSTALLED" ]; then
   scp "${SSH_OPTS[@]/-p/-P}" "$HERE/vtouchpad.py" "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || die "scp failed"
   vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
   check "package installed" vssh "dpkg -s cocon gooseberry-desktop | grep -c '^Status: install ok installed' | grep -qx 2"
+  # the Gooseberry apt repository comes with the ISO (gooseberry-live
+  # 0.5.4): the update notifier also offers new Gooseberry packages
+  check "installed system: Gooseberry apt repository configured and signed" vsudo "grep -qx 'URIs: https://gooseberryos.github.io/apt' /etc/apt/sources.list.d/gooseberry.sources && gpg --show-keys /usr/share/keyrings/gooseberry-archive-keyring.asc 2>/dev/null | grep -q 1199C23AD5B78F8053907EA091F50419C0C58D3F && apt-get update 2>&1 | grep -q 'gooseberryos.github.io/apt trixie InRelease' && apt-cache policy gooseberry-settings | grep -q gooseberryos.github.io"
   check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
   check "PAM services present" vssh "test -f /etc/pam.d/cocon-dm -a -f /etc/pam.d/cocon-dm-autologin"
   check "x-terminal-emulator is xfce4-terminal" vssh "[ \"\$(readlink -f /usr/bin/x-terminal-emulator)\" = /usr/bin/xfce4-terminal.wrapper ]"
