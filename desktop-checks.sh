@@ -297,7 +297,7 @@ check "the panel and the dock use the dark variant by default" \
 # GNOME's window title bars in mixed mode: light grey, dark title, only
 # a close button (Openbox title layout "LC")
 check "title bars: GNOME's light grey with a close button only" \
-  vssh "grep -qx 'window.active.title.bg.color: #ebebeb' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
+  vssh "grep -qx 'window.active.title.bg.color: #dedad8' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
 vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
 eval "$(vx "xdotool search --onlyvisible --name 'Cocon Edit' | tail -1 | xargs -I{} xdotool getwindowgeometry --shell {}")"
 shot 12e-title-bar
