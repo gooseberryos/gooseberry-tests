@@ -49,8 +49,13 @@ if [ -z "$HIDDEN_SHOWN" ]; then pass "app grid hides tools and duplicate entries
 else fail "app grid hides tools and duplicate entries" "shown: $HIDDEN_SHOWN"; fi
 check "app grid names: Files, Settings, Image Viewer, Text Editor" \
   vssh "grep -qx Name=Files /usr/share/applications/cocon-files.desktop && grep -qx Name=Settings /usr/share/applications/cocon-prefs.desktop && grep -qx 'Name=Image Viewer' /usr/share/applications/cocon-image.desktop && grep -qx 'Name=Text Editor' /usr/share/applications/cocon-edit.desktop"
-check "icon theme Gooseberry has the green Cocon icons" \
-  vssh "grep -q '#55a845' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && ! grep -qi '#f09609' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && grep -qx 'gtk-icon-theme-name=Gooseberry' /etc/xdg/gtk-3.0/settings.ini"
+# GNOME's icons: the Gooseberry icon theme answers Cocon's names with
+# the GNOME application icons and Adwaita's symbolic ones, no green or
+# orange Cocon drawings
+check "icon theme Gooseberry has GNOME's icons (no Cocon drawings)" \
+  vssh "grep -q \"GNOME's icons\" /usr/share/icons/Gooseberry/index.theme && ! grep -qiE '#55a845|#f09609' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && test -f /usr/share/icons/Gooseberry/symbolic/apps/cocon-dash-symbolic.svg && grep -qx 'gtk-icon-theme-name=Gooseberry' /etc/xdg/gtk-3.0/settings.ini"
+check "Optional Features uses the GNOME Software icon" \
+  vssh "grep -qx Icon=system-software-install /usr/share/applications/gooseberry-features.desktop && test -f /usr/share/icons/Gooseberry/scalable/apps/system-software-install.svg"
 check "app grid shows Xfce Terminal and GNOME Web" \
   bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx org.gnome.Epiphany.desktop '$OUT/app-grid.txt'"
 check "no Firefox in the base system" vssh "! dpkg -s firefox-esr 2>/dev/null | grep -q '^Status: install ok installed'"
@@ -289,6 +294,49 @@ mode_shot 12-mixed-mode "mixed mode (default): dark wallpaper, dark top bar and 
 check "the panel and the dock use the dark variant by default" \
   vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
 
+# GNOME's window title bars in mixed mode: light grey, dark title, only
+# a close button (Openbox title layout "LC")
+check "title bars: GNOME's light grey with a close button only" \
+  vssh "grep -qx 'window.active.title.bg.color: #ebebeb' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
+vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
+eval "$(vx "xdotool search --onlyvisible --name 'Cocon Edit' | tail -1 | xargs -I{} xdotool getwindowgeometry --shell {}")"
+shot 12e-title-bar
+# the title bar: the strip just above the client area (frame, not drawn by GTK)
+TB="$(python3 -c "
+from PIL import Image, ImageStat
+im = Image.open('$OUT/12e-title-bar.png').convert('L')
+x, y, w = ${X:-0}, ${Y:-0}, ${WIDTH:-0}
+print(int(ImageStat.Stat(im.crop((x + w // 4, max(0, y - 12), x + w // 2, max(1, y - 4)))).mean[0]))" 2>/dev/null)"
+if [ "${TB:-0}" -ge 200 ] 2>/dev/null; then pass "mixed mode: the window title bar is light, as GNOME's" "brightness $TB"
+else fail "mixed mode: the window title bar is light, as GNOME's" "brightness '$TB'"; fi
+vx "wmctrl -c 'Cocon Edit'" >/dev/null 2>&1; sleep 1
+
+# GNOME's look for the quick settings: dark, as GNOME's
+vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
+eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
+shot 12f-quick-settings
+QS="$(python3 -c "
+from PIL import Image, ImageStat
+im = Image.open('$OUT/12f-quick-settings.png').convert('L')
+x, y, w, h = ${X:-0}, ${Y:-0}, ${WIDTH:-0}, ${HEIGHT:-0}
+print(int(ImageStat.Stat(im.crop((x + 4, y + h - 10, x + w - 4, y + h - 4))).mean[0]))" 2>/dev/null)"
+if [ "${QS:-255}" -le 60 ] 2>/dev/null; then pass "quick settings: dark, as GNOME's" "brightness $QS"
+else fail "quick settings: dark, as GNOME's" "brightness '$QS'"; fi
+vx "cocon-ctrl --hide" >/dev/null 2>&1; sleep 1
+
+# the overview of an empty desktop shows the dimmed wallpaper too, not a
+# flat colour (cocon patch 0029)
+vx "wmctrl -s 3; sleep 1; cocon-dash --overview" >/dev/null 2>&1; sleep 3
+shot 12g-empty-overview
+ES="$(python3 -c "
+from PIL import Image, ImageStat
+im = Image.open('$OUT/12g-empty-overview.png').convert('L')
+w, h = im.size
+print(round(ImageStat.Stat(im.crop((w // 10, int(h * .45), w * 9 // 10, int(h * .9)))).stddev[0], 1))" 2>/dev/null)"
+if python3 -c "import sys; sys.exit(not float('${ES:-0}') > 2.5)"; then pass "the empty overview shows the dimmed wallpaper" "stddev $ES"
+else fail "the empty overview shows the dimmed wallpaper" "stddev '$ES'"; fi
+vx "cocon-dash --hide; wmctrl -s 0" >/dev/null 2>&1; sleep 1
+
 log "Light mode"
 vx "cocon-ctrl --theme light" >>"$OUT/run.log" 2>&1
 check "light mode: panel and dock follow the theme" \
@@ -458,9 +506,13 @@ vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
 # from its top right corner, the first network row from its top left
 eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
 CX=${X:-0}; CY=${Y:-0}; CW=${WIDTH:-384}
-vx "xdotool mousemove $((CX + CW - 123)) $((CY + 33)) click 1" >/dev/null 2>&1; sleep 4
+# Networks… and the switch are at fixed places from the window's top
+# right corner, the first network row from its top left
+QS_PILL_Y=${QS_PILL_Y:-33}; QS_TOGGLE_X=${QS_TOGGLE_X:-$((CW - 42))}; QS_ARROW_X=${QS_ARROW_X:-$((CW - 123))}
+QS_NET_ROW_Y=${QS_NET_ROW_Y:-84}
+vx "xdotool mousemove $((CX + QS_ARROW_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1; sleep 4
 shot 18-wifi-networks
-vx "xdotool mousemove $((CX + 112)) $((CY + 84)) click 1" >/dev/null 2>&1; sleep 1
+vx "xdotool mousemove $((CX + 112)) $((CY + QS_NET_ROW_Y)) click 1" >/dev/null 2>&1; sleep 1
 # the password, looked for in every command line while nmcli joins: the
 # pattern comes from a file, so no command line of the search holds it
 vssh "printf '%s%s' '${WIFI_PSK:0:6}' '${WIFI_PSK:6}' > /tmp/psk.pat"
@@ -482,15 +534,15 @@ check "Wi-Fi: the connection is saved, readable by root only" \
   vsudo "[ \"\$(stat -c %a:%U '/etc/NetworkManager/system-connections/$WIFI_SSID.nmconnection')\" = 600:root ]"
 check "Wi-Fi: NetworkManager reports the network in use and its signal (what the row shows)" \
   vx "xdotool search --classname cocon-ctrl >/dev/null && nmcli -t -f ACTIVE,SSID,SIGNAL device wifi list --rescan no | grep -q '^yes:$WIFI_SSID:'"
-vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
 # the list may still be redrawn after the join: one more click if the
 # first was lost (screenshot kept to see why)
 if ! wait_for 6 vssh "nmcli radio wifi | grep -qx disabled"; then
   shot wifi-switch-missed
-  vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+  vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
 fi
 check "Wi-Fi: the switch turns the radio off" wait_for 10 vssh "nmcli radio wifi | grep -qx disabled"
-vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
+vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
 check "Wi-Fi: on again, the saved network is joined without a password" \
   wait_for 40 vssh "nmcli -t -f DEVICE,STATE,CONNECTION device | grep -qx 'wlan0:connected:$WIFI_SSID'"
 vx "cocon-ctrl --hide" >/dev/null 2>&1
@@ -511,7 +563,7 @@ check "the hidden network is not listed by name" \
 vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
 eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
 CX=${X:-0}; CY=${Y:-0}; CW=${WIDTH:-384}
-vx "xdotool mousemove $((CX + CW - 123)) $((CY + 33)) click 1" >/dev/null 2>&1; sleep 4
+vx "xdotool mousemove $((CX + QS_ARROW_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1; sleep 4
 shot 19b-networks-footer
 # Hidden Network…: the left button under the network rows (one row: the
 # network in use)
