@@ -12,7 +12,8 @@
 #
 # Environment:
 #   WORK=/var/tmp/gooseberry-vm   image cache, VM disk and results
-#   BROWSER=firefox-esr      browser installed in the VM ("" for none)
+#   BROWSER=firefox-esr      browser installed in the VM ("" for none;
+#                            default none with --desktop: GNOME Web comes with it)
 #   GUI=1                    show the VM screen in a window while it runs
 #   FULLSCREEN=0             with GUI=1: a normal window, not full screen
 #                            (Ctrl+Alt+F toggles full screen in the window)
@@ -32,6 +33,16 @@
 #                            would, instead of the local .debs; for example
 #                            https://gooseberryos.github.io/apt
 #   APT_KEY=URL              its signing key (default URL/gooseberry-archive-keyring.asc)
+#   INSTALLED=DIR            test a system installed from the ISO instead
+#                            (implies --desktop): DIR holds disk.qcow2, the
+#                            ssh key and env, as iso-test.sh leaves them in
+#                            $WORK/installed; booted through an overlay, so
+#                            the disk stays as it is. No packages installed.
+#   BASE_CACHE=0             do not use (or make) the prepared base image:
+#                            the cloud image with X, the test tools and the
+#                            dependencies already installed, kept as
+#                            $WORK/base-KEY.qcow2 for a week; saves the
+#                            package installation of later runs
 #
 # Needs: qemu-system-x86_64, qemu-img, /dev/kvm access, python3, ssh,
 # ImageMagick (convert) for the screenshot crops. No root.
@@ -41,9 +52,16 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")/cocon"
 DESKTOP=0
 if [ "${1:-}" = --desktop ]; then DESKTOP=1; shift; fi
+INSTALLED="${INSTALLED:-}"
+if [ -n "$INSTALLED" ]; then
+  [ -f "$INSTALLED/env" ] && [ -f "$INSTALLED/disk.qcow2" ] ||
+    { echo "INSTALLED=$INSTALLED: no disk.qcow2 and env (made by iso-test.sh)"; exit 2; }
+  DESKTOP=1
+fi
 DEB="${1:-$(ls -t "$ROOT"/dist/cocon_*_amd64.deb 2>/dev/null | head -1)}"
 WORK="${WORK:-/var/tmp/gooseberry-vm}"
-BROWSER="${BROWSER-firefox-esr}"
+# gooseberry-desktop brings its own browser (GNOME Web)
+if [ "$DESKTOP" = 1 ]; then BROWSER="${BROWSER-}"; else BROWSER="${BROWSER-firefox-esr}"; fi
 if [ "$DESKTOP" = 1 ]; then MEM="${MEM:-2048}"; else MEM="${MEM:-3072}"; fi
 MEM_BUDGET="${MEM_BUDGET:-700}"
 GB_DEBS=()
@@ -64,8 +82,13 @@ if [ -n "${APT_REPO:-}" ]; then
   APT_KEY="${APT_KEY:-$APT_REPO/gooseberry-archive-keyring.asc}"
   DEB="$APT_REPO"; GB_DEBS=()
 fi
-[ -n "${APT_REPO:-}" ] || [ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
-for f in "${GB_DEBS[@]}"; do [ -f "$f" ] || { echo "Missing: $f (run ../gooseberry-desktop/build.sh)"; exit 2; }; done
+if [ -n "$INSTALLED" ]; then
+  USER_NAME="$(sed -n 's/^USER_NAME=//p' "$INSTALLED/env")"
+  USER_PASS="$(sed -n 's/^USER_PASS=//p' "$INSTALLED/env")"
+else
+  [ -n "${APT_REPO:-}" ] || [ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
+  for f in "${GB_DEBS[@]}"; do [ -f "$f" ] || { echo "Missing: $f (run ../gooseberry-desktop/build.sh)"; exit 2; }; done
+fi
 for t in qemu-system-x86_64 qemu-img python3 ssh scp curl convert; do
   command -v "$t" >/dev/null || { echo "Missing: $t"; exit 2; }
 done
@@ -98,7 +121,7 @@ PY
 die()  { log "ERROR: $*"; cleanup; exit 1; }
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-SSH_PORT="$(free_port)"; HTTP_PORT="$(free_port)"
+SSH_PORT="$(free_port)"; HTTP_PORT="$(free_port)"; PROXY_PORT="$(free_port)"
 SSH_OPTS=(-i "$KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
           -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes)
 vssh() { ssh "${SSH_OPTS[@]}" "$USER_NAME@127.0.0.1" "$@"; }
@@ -115,24 +138,38 @@ shot() { qmp screendump "$OUT/$1.png" && log "screenshot $1.png"; }
 wait_for() { local t=$1; shift; local end=$((SECONDS+t)); until "$@" >/dev/null 2>&1; do
   [ $SECONDS -ge $end ] && return 1; sleep 2; done; }
 
-HTTP_PID=""; QEMU_PID=""
+HTTP_PID=""; QEMU_PID=""; PROXY_PID=""
+# the VM's apt goes through aptproxy.py: package files are kept on the host
+# (APT_CACHE, default $WORK/apt-cache) and not downloaded again next run
+PROXY_CONF=/etc/apt/apt.conf.d/01gooseberry-test-proxy
+# a VM left running must not point at the proxy that is about to stop
+# Debian mirrors over plain HTTP through the caching proxy (apt checks the
+# signatures and hashes as usual); other repositories (https) go direct
+setup_proxy() {
+  vsudo "sed -i 's#https://deb.debian.org#http://deb.debian.org#g; s#https://security.debian.org#http://security.debian.org#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list /etc/apt/mirrors/*.list 2>/dev/null; \
+    printf '%s\\n' 'Acquire::http::Proxy \"http://10.0.2.2:$PROXY_PORT\";' 'Acquire::https::Proxy \"DIRECT\";' > $PROXY_CONF"
+}
+unproxy() { vsudo "rm -f $PROXY_CONF" >/dev/null 2>&1; [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null; PROXY_PID=""; }
 cleanup() {
   [ -n "$HTTP_PID" ] && kill "$HTTP_PID" 2>/dev/null
+  [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null
   if [ -n "$QEMU_PID" ] && [ "${KEEP:-0}" != 1 ]; then
     qmp quit >/dev/null 2>&1 || kill "$QEMU_PID" 2>/dev/null
+    sleep 2; rm -f "$RUN/disk.qcow2" "$RUN/disk2.qcow2"   # 2-3 GB per run; results stay
   fi
 }
 trap 'cleanup' INT TERM
 
 echo "Cocon VM test $STAMP" > "$REPORT"
-if [ -n "${APT_REPO:-}" ]; then echo "Packages from: $APT_REPO" >> "$REPORT"
+if [ -n "$INSTALLED" ]; then echo "Installed system: $INSTALLED (from $(sed -n 's/^ISO=//p' "$INSTALLED/env"))" >> "$REPORT"
+elif [ -n "${APT_REPO:-}" ]; then echo "Packages from: $APT_REPO" >> "$REPORT"
 else echo "Package: $(basename "$DEB")" >> "$REPORT"; fi
-for f in "${GB_DEBS[@]}"; do echo "Package: $(basename "$f")" >> "$REPORT"; done
+[ -z "$INSTALLED" ] && for f in "${GB_DEBS[@]}"; do echo "Package: $(basename "$f")" >> "$REPORT"; done
 echo "VM: $MEM MiB, $CPUS CPUs" >> "$REPORT"
 echo >> "$REPORT"
 
 # ---------- base image ----------
-if [ ! -f "$WORK/$IMG_NAME" ]; then
+if [ -z "$INSTALLED" ] && [ ! -f "$WORK/$IMG_NAME" ]; then
   log "Downloading $IMG_NAME"
   curl -fL -C - --progress-bar -o "$WORK/$IMG_NAME.part" "$IMG_URL/$IMG_NAME" || die "download failed"
   curl -fsSL -o "$WORK/SHA512SUMS" "$IMG_URL/SHA512SUMS" || die "checksum download failed"
@@ -141,11 +178,31 @@ if [ ! -f "$WORK/$IMG_NAME" ]; then
   [ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch"
   mv "$WORK/$IMG_NAME.part" "$WORK/$IMG_NAME"
 fi
-log "Base image: $WORK/$IMG_NAME"
+# The prepared base image (BASE_CACHE): named after what goes into it (the
+# package lists, the names of our packages) and the week, so it is made
+# again once a week and whenever the lists change
+BASE_KEY=""; BASE_HIT=0
+if [ -z "$INSTALLED" ] && [ -z "${APT_REPO:-}" ] && [ "${BASE_CACHE:-1}" = 1 ]; then
+  BASE_KEY="$(printf '%s\n' "$IMG_NAME" "$DESKTOP" "$BROWSER" "$(sed -n '/^# recommended packages too/,/apt.log/p' "$0")" \
+    "$(sed -n '/^if \[ "$DESKTOP" = 1 \]; then$/,/^fi$/p' "$0" | grep EXTRA=)" "$(date +%G-%V)" | sha256sum | cut -c1-12)"
+  BASE="$WORK/base-$BASE_KEY.qcow2"
+  [ -f "$BASE" ] && [ -f "$BASE.key" ] && BASE_HIT=1
+fi
 
 # ---------- fresh VM disk + cloud-init seed ----------
-qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/$IMG_NAME" "$RUN/disk.qcow2" 20G || die "qemu-img failed"
-ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+if [ -n "$INSTALLED" ]; then
+  log "Installed system: $INSTALLED"
+  qemu-img create -q -f qcow2 -F qcow2 -b "$INSTALLED/disk.qcow2" "$RUN/disk.qcow2" || die "qemu-img failed"
+  cp "$INSTALLED/id_ed25519" "$KEY"; chmod 600 "$KEY"; ssh-keygen -y -f "$KEY" > "$KEY.pub"
+elif [ "$BASE_HIT" = 1 ]; then
+  log "Prepared base image: $BASE"
+  qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$RUN/disk.qcow2" 20G || die "qemu-img failed"
+  cp "$BASE.key" "$KEY"; chmod 600 "$KEY"; ssh-keygen -y -f "$KEY" > "$KEY.pub"
+else
+  log "Base image: $WORK/$IMG_NAME"
+  qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/$IMG_NAME" "$RUN/disk.qcow2" 20G || die "qemu-img failed"
+  ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+fi
 cat > "$RUN/seed/meta-data" <<EOF
 instance-id: cocon-test-$STAMP
 local-hostname: cocon-test
@@ -171,6 +228,8 @@ EOF
 python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$RUN/seed" \
   >"$RUN/http.log" 2>&1 &
 HTTP_PID=$!
+python3 "$HERE/aptproxy.py" "$PROXY_PORT" "${APT_CACHE:-$WORK/apt-cache}" >"$RUN/aptproxy.log" 2>&1 &
+PROXY_PID=$!
 
 # ---------- boot ----------
 DISPLAY_OPT=(-display none)
@@ -212,7 +271,8 @@ if [ "${GUI:-0}" = 1 ]; then
 fi
 FW_OPT=()
 if [ "${UEFI:-0}" = 1 ]; then
-  cp /usr/share/OVMF/OVMF_VARS_4M.fd "$RUN/ovmf-vars.fd" || die "OVMF not found (package ovmf)"
+  if [ -n "$INSTALLED" ] && [ -f "$INSTALLED/ovmf-vars.fd" ]; then cp "$INSTALLED/ovmf-vars.fd" "$RUN/ovmf-vars.fd"
+  else cp /usr/share/OVMF/OVMF_VARS_4M.fd "$RUN/ovmf-vars.fd" || die "OVMF not found (package ovmf)"; fi
   FW_OPT=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
           -drive if=pflash,format=raw,file="$RUN/ovmf-vars.fd")
 fi
@@ -229,6 +289,27 @@ QEMU_PID=$!
 log "VM started (pid $QEMU_PID, ssh port $SSH_PORT)"
 [ -n "${TP_DEV:-}" ] && log "host touchpad $TP_DEV passed to the VM (back on the host when it stops)"
 
+if [ -n "$INSTALLED" ]; then
+  # the installed system's own boot (its GRUB menu, splash and greeter),
+  # recorded from power on as run.sh records the reboot below
+  FRAMES="$OUT/boot"; mkdir -p "$FRAMES"
+  ( n=0; while [ ! -e "$FRAMES/stop" ] && [ $n -lt 400 ]; do
+      n=$((n+1)); qmp screendump "$FRAMES/frame-$(printf %04d $n).png" >/dev/null 2>&1
+      sleep 0.5; done ) &
+  FRAMES_PID=$!
+  wait_for 300 vssh true || die "no ssh after 5 min (see $OUT/serial.log)"
+  setup_proxy || die "could not set up the apt proxy"
+  scp "${SSH_OPTS[@]/-p/-P}" "$HERE/vtouchpad.py" "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || die "scp failed"
+  vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
+  check "package installed" vssh "dpkg -s cocon gooseberry-desktop | grep -c '^Status: install ok installed' | grep -qx 2"
+  check "cocon-lock is setuid root" vssh "[ \"\$(stat -c %a:%U /usr/bin/cocon-lock)\" = 4755:root ]"
+  check "PAM services present" vssh "test -f /etc/pam.d/cocon-dm -a -f /etc/pam.d/cocon-dm-autologin"
+  check "x-terminal-emulator is xfce4-terminal" vssh "[ \"\$(readlink -f /usr/bin/x-terminal-emulator)\" = /usr/bin/xfce4-terminal.wrapper ]"
+  check "cocon-dm enabled as display-manager.service" \
+    vssh "[ \"\$(readlink -f /etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
+  check "GRUB uses the gooseberry theme" vsudo "grep -q 'theme=.*/boot/grub/themes/gooseberry/theme.txt' /boot/grub/grub.cfg && test -f /boot/grub/themes/gooseberry/background.jpg"
+  check "GRUB hides the Loading lines" vsudo "grep -q 'set color_normal=black/black' /boot/grub/grub.cfg"
+else
 wait_for 300 vssh true || die "no ssh after 5 min (see $OUT/serial.log)"
 log "ssh up, waiting for cloud-init"
 vssh "cloud-init status --wait" >>"$OUT/run.log" 2>&1
@@ -256,11 +337,25 @@ if [ "$DESKTOP" = 1 ]; then
   # Wi-Fi checks: an access point with DHCP on a virtual radio
   EXTRA="$EXTRA hostapd dnsmasq-base"
 fi
+setup_proxy || die "could not set up the apt proxy"
 # recommended packages too, as a plain `apt install` gives users (Mesa, SVG loader)
-vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
+APT_INSTALL="export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
   apt-get install -y -q -o APT::Install-Recommends=true xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
-    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils x11-xserver-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA" \
-  >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
+    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils x11-xserver-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA"
+vsudo "$APT_INSTALL" >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
+if [ -n "$BASE_KEY" ] && [ "$BASE_HIT" = 0 ]; then
+  # Save the prepared base: everything but our own packages (purged, their
+  # dependencies stay), taken as an external snapshot of the running VM;
+  # then our packages go back in, as before
+  log "Saving the prepared base image for the next runs ($(basename "$BASE"))"
+  OURS="$(vssh "dpkg-query -W -f='\${Package}\n' 'cocon*' 'gooseberry-*' 2>/dev/null" | tr '\n' ' ')"
+  if vsudo "DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $OURS && apt-get clean && rm -rf /home/$USER_NAME/.cache && sync" >>"$OUT/apt.log" 2>&1 &&
+     qmp snapshot virtio0 "$RUN/disk2.qcow2" >>"$OUT/run.log" 2>&1; then
+    rm -f "$WORK"/base-*.qcow2 "$WORK"/base-*.qcow2.key
+    cp --sparse=always "$RUN/disk.qcow2" "$BASE.part" && mv "$BASE.part" "$BASE" && cp "$KEY" "$BASE.key"
+  else log "could not save the prepared base image (see apt.log)"; fi
+  vsudo "$APT_INSTALL" >>"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
+fi
 # the virtual touchpad must survive the reboot (/tmp is cleared)
 [ "$DESKTOP" = 1 ] && vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
 if [ -n "${APT_REPO:-}" ]; then
@@ -305,6 +400,7 @@ fi
 vsudo "systemctl reboot" >/dev/null 2>&1
 sleep 10
 wait_for 240 vssh true || die "VM did not come back after reboot"
+fi   # INSTALLED
 
 # ---------- greeter ----------
 if wait_for 90 vssh "pgrep -f 'cocon-dm --greeter'"; then
@@ -360,7 +456,7 @@ TRY_QMP=$QMP_SOCK
 TRY_USER=$USER_NAME
 TRY_PASS=$USER_PASS
 EOF2
-  kill "$HTTP_PID" 2>/dev/null
+  kill "$HTTP_PID" 2>/dev/null; unproxy
   log "VM ready for manual testing (login $USER_NAME / $USER_PASS)"
   exit 0
 fi
@@ -519,7 +615,7 @@ if [ "$DESKTOP" = 1 ]; then
 elif wait_for 15 dock_bottom; then pass "dock back at the bottom without a setting" "$(dock_geo)"
 else fail "dock back at the bottom without a setting" "$(dock_geo)"; fi
 
-if [ -n "$BROWSER" ]; then
+if [ -n "$BROWSER" ] || [ "$DESKTOP" = 1 ]; then
   check "a web browser is installed" vx "xdg-settings get default-web-browser | grep -q ."
 fi
 check "Terminal launcher installed" vssh "grep -q '^Exec=x-terminal-emulator' /usr/share/applications/cocon-terminal.desktop"
@@ -613,7 +709,7 @@ if python3 "$HERE/gallery.py" "$OUT" >/dev/null 2>&1; then
 fi
 if [ "${KEEP:-0}" = 1 ]; then
   echo "VM left running: ssh ${SSH_OPTS[*]} $USER_NAME@127.0.0.1  (password $USER_PASS)"
-  kill "$HTTP_PID" 2>/dev/null
+  kill "$HTTP_PID" 2>/dev/null; unproxy
 else
   cleanup; wait "$QEMU_PID" 2>/dev/null
   rm -rf "$RUN"

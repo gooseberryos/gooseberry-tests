@@ -6,6 +6,7 @@ Usage:
   qmp.py SOCKET type TEXT          (\\n in TEXT presses Enter)
   qmp.py SOCKET key KEY[+KEY...]   (QEMU qcodes, e.g. ctrl+alt+f3, ret)
   qmp.py SOCKET quit
+  qmp.py SOCKET snapshot DEVICE FILE.qcow2   (external snapshot)
 """
 import json
 import socket
@@ -85,6 +86,11 @@ def main():
         q.keys(sys.argv[3].split('+'))
     elif op == 'quit':
         q.cmd('quit')
+    elif op == 'snapshot':
+        # snapshot DEVICE FILE: new writes go to FILE (a qcow2 overlay),
+        # the current disk file stays as it is now (read-only backing)
+        q.cmd('blockdev-snapshot-sync', device=sys.argv[3],
+              **{'snapshot-file': sys.argv[4], 'format': 'qcow2'})
     else:
         raise SystemExit(__doc__)
 

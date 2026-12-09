@@ -51,8 +51,14 @@ check "app grid names: Files, Settings, Image Viewer, Text Editor" \
   vssh "grep -qx Name=Files /usr/share/applications/cocon-files.desktop && grep -qx Name=Settings /usr/share/applications/cocon-prefs.desktop && grep -qx 'Name=Image Viewer' /usr/share/applications/cocon-image.desktop && grep -qx 'Name=Text Editor' /usr/share/applications/cocon-edit.desktop"
 check "icon theme Gooseberry has the green Cocon icons" \
   vssh "grep -q '#55a845' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && ! grep -qi '#f09609' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && grep -qx 'gtk-icon-theme-name=Gooseberry' /etc/xdg/gtk-3.0/settings.ini"
-check "app grid shows Xfce Terminal and Firefox" \
-  bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx firefox-esr.desktop '$OUT/app-grid.txt'"
+check "app grid shows Xfce Terminal and GNOME Web" \
+  bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx org.gnome.Epiphany.desktop '$OUT/app-grid.txt'"
+check "no Firefox in the base system" vssh "! dpkg -s firefox-esr 2>/dev/null | grep -q '^Status: install ok installed'"
+# GIO's default handler: what the dock's browser icon and links open
+HTTPS_DEFAULT='gio mime x-scheme-handler/https | sed -n "1s/.*: //p"'
+check "GNOME Web is the default browser" vx "[ \"\$($HTTPS_DEFAULT)\" = org.gnome.Epiphany.desktop ]"
+check "default dock: browser, Files, Settings, Optional Features, Terminal, Trash" \
+  vssh "[ \"\$(grep -v '^#' /etc/xdg/gooseberry/cocon/favorites | tr '\n' ' ')\" = 'x-cocon-web-browser.desktop cocon-files.desktop cocon-prefs.desktop gooseberry-features.desktop x-cocon-terminal.desktop cocon-trash.desktop ' ]"
 
 # ---------- compositor ----------
 vssh 'cat > /tmp/cmowner.py' <<'EOF'
@@ -176,6 +182,28 @@ im = Image.open('$OUT/super-a.png').convert('L')
 w, h = im.size
 sys.exit(ImageStat.Stat(im.crop((w // 4, h // 3, w * 3 // 4, h * 2 // 3))).mean[0] < 120)"
 vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+
+# the dash covers the work area only (cocon patch 0028): the top panel
+# and the dock (their struts) stay visible while it is open
+vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2
+shot dash-workarea
+WA="$(vx "xprop -root _NET_WORKAREA" 2>/dev/null | sed 's/.*= //' | cut -d, -f1-4 | tr -d ' ')"
+DG="$(vx "eval \$(xdotool search --onlyvisible --name '^Cocon Dash\$' getwindowgeometry --shell | head -5); echo \$X,\$Y,\$WIDTH,\$HEIGHT" 2>/dev/null)"
+check "the work area leaves the top panel and the dock out ($WA)" \
+  test "$(cut -d, -f1 <<<"$WA")" -gt 0 -a "$(cut -d, -f2 <<<"$WA")" -gt 0
+if [ -n "$WA" ] && [ "$DG" = "$WA" ]; then pass "the dash covers the work area: panel and dock stay visible" "$DG"
+else fail "the dash covers the work area: panel and dock stay visible" "dash $DG, work area $WA"; fi
+vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+# no app matches: the dash offers a web search; Enter opens DuckDuckGo
+# with the text in the default browser (GNOME Web)
+vx "pkill -x epiphany; cocon-dash --toggle" >/dev/null 2>&1; sleep 2
+vx "xdotool type --delay 60 'zqxberry tea'" >/dev/null 2>&1; sleep 1
+shot dash-web-search
+vx "xdotool key Return" >/dev/null 2>&1
+check "no app found: Enter searches the web (DuckDuckGo in the default browser)" \
+  wait_for 20 vx "pgrep -a epiphany | grep -q 'duckduckgo.com/?q=zqxberry%20tea'"
+check "the dash closes after the web search" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
+vx "pkill -x epiphany; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
 # running apps on the dock, none on the top bar (cocon -18, panel.conf
 # [windows] list=false): Text Editor is no favorite, it gets an icon
@@ -504,9 +532,11 @@ eval "$(vx 'for w in $(xdotool search --classname cocon-panel); do xwininfo -id 
 PX=${X:-0}; PY=${Y:-0}; PW=${WIDTH:-1280}; PH=${HEIGHT:-32}
 status_crop() { convert "$OUT/$1.png" -crop "220x${PH}+$((PX + PW - 220))+$PY" +repage "$OUT/$1-status.png" 2>/dev/null; }
 shot 20a-panel-online; status_crop 20a-panel-online
-vsudo "nmcli networking off" >/dev/null 2>&1; sleep 4
+# off and back on in one detached command: on an installed system
+# NetworkManager also runs the wired link the test ssh goes through
+vsudo "nohup sh -c 'nmcli networking off; sleep 8; nmcli networking on' >/dev/null 2>&1 &" >/dev/null 2>&1; sleep 5
 shot 20b-panel-airplane; status_crop 20b-panel-airplane
-vsudo "nmcli networking on" >/dev/null 2>&1
+wait_for 60 vssh true
 D=$(compare -metric AE -fuzz 10% "$OUT/20a-panel-online-status.png" "$OUT/20b-panel-airplane-status.png" null: 2>&1 | cut -d' ' -f1)
 if [ "${D%.*}" -gt 20 ] 2>/dev/null; then pass "panel icon changes when networking is off (airplane mode)" "$D pixels"
 else fail "panel icon changes when networking is off (airplane mode)" "$D pixels"; fi
@@ -541,12 +571,22 @@ if vssh "! ls /usr/lib/modules/$KREL/kernel/drivers/block/floppy.ko* /usr/lib/mo
   pass "a kernel package installs without the obsolete drivers (dpkg path-exclude)"
 else fail "a kernel package installs without the obsolete drivers (dpkg path-exclude)"; fi
 
+# ---------- Welcome: the look page draws its previews ----------
+# (a missing python3-gi-cairo left them blank: TypeError on every draw)
+vx "pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+vx "(gooseberry-welcome >/tmp/welcome.err 2>&1 &); sleep 4; xdotool search --onlyvisible --classname gooseberry-welcome windowactivate; sleep 0.5; xdotool key Return" >/dev/null 2>&1
+sleep 3; shot 22b-welcome-look
+check "Welcome draws the look previews without errors" vssh "! grep -qE 'Traceback|TypeError|Error:' /tmp/welcome.err"
+vx "pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+
 # ---------- optional features (gooseberry-welcome) ----------
 log "Optional features"
-check "Printing installs through the features helper" \
-  vsudo "/usr/libexec/gooseberry/features install printing | tail -1 | grep -qx done && dpkg -s cups system-config-printer >/dev/null 2>&1 && systemctl is-active -q cups"
-check "Printing is removed through the features helper" \
-  vsudo "/usr/libexec/gooseberry/features remove printing | tail -1 | grep -qx done && ! dpkg -s cups 2>/dev/null | grep -q '^Status: install ok installed'"
+check "Firefox installs through the features helper" \
+  vsudo "/usr/libexec/gooseberry/features install firefox | tail -1 | grep -qx done && dpkg -s firefox-esr >/dev/null 2>&1"
+check "Firefox becomes the default browser once added" vx "[ \"\$($HTTPS_DEFAULT)\" = firefox-esr.desktop ]"
+check "Firefox is removed through the features helper" \
+  vsudo "/usr/libexec/gooseberry/features remove firefox | tail -1 | grep -qx done && ! dpkg -s firefox-esr 2>/dev/null | grep -q '^Status: install ok installed'"
+check "GNOME Web is the default browser again" vx "[ \"\$($HTTPS_DEFAULT)\" = org.gnome.Epiphany.desktop ]"
 check "the features helper refuses an unknown feature" \
   vsudo "/usr/libexec/gooseberry/features install 'bash;id' | grep -q '^error unknown feature'"
 # as a user does it: Optional Features, a switch, the password in the

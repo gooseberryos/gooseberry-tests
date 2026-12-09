@@ -9,6 +9,11 @@
 #   desktop        mixed mode (the default): Files in Pictures, Image Viewer
 #   desktop-light  light mode: Text Editor with a note, Files in Documents
 #   desktop-dark   dark mode: Terminal with fastfetch, Image Viewer
+#   browser        mixed mode: GNOME Web on the Gooseberry OS home page,
+#                  Files in Pictures beside it
+#   welcome        the Welcome tour (look page: modes and accent colours)
+#   features       Optional Features (Welcome)
+#   quick          dark mode: the quick settings of the top bar
 #   apps           the app grid over the desktop
 #   locked         the lock screen
 # The pictures are drawn by site-pictures.py. Everything shown is the real
@@ -56,7 +61,9 @@ qmp type "$TRY_PASS\\n"
 wait_for 60 vssh "pgrep -u $TRY_USER -x cocon-panel" || { echo "no session"; exit 1; }
 sleep 8
 vx "xrandr -s ${W}x${H}" >/dev/null 2>&1
-vx "pkill -x cocon-welcome; pkill -x cocon-lock-watc; xset s off -dpms" >/dev/null 2>&1
+# cocon-dash keeps the layout of the size it started with: restart it
+vx "pkill -x cocon-dash; sleep 1; (setsid cocon-dash --daemon >/dev/null 2>&1 &)" >/dev/null 2>&1
+vx "pkill -x cocon-welcome; pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'; pkill -x cocon-lock-watc; xset s off -dpms" >/dev/null 2>&1
 
 # ---------- content: pictures, documents ----------
 PICS=$(mktemp -d); python3 "$HERE/site-pictures.py" "$PICS" >/dev/null
@@ -134,10 +141,44 @@ pointer_away
 shot desktop-dark
 close_all "$VIEW" "$TERM_ID"
 
-# ---------- the app grid (mixed mode) ----------
-theme mixed
-vx "cocon-dash --toggle" >/dev/null 2>&1
+# ---------- quick settings (dark mode) ----------
+VIEW=$(open_win "cocon-image \$HOME/Pictures/hills.jpg")
+place "$VIEW" 1100 700 300 200
+vx "cocon-ctrl --toggle" >/dev/null 2>&1
 sleep 3
+pointer_away
+shot quick
+vx "cocon-ctrl --toggle" >/dev/null 2>&1
+close_all "$VIEW"
+
+# ---------- browser (mixed mode): GNOME Web and Files ----------
+theme mixed
+WEB=$(open_win "epiphany-browser https://gooseberryos.github.io/")
+place "$WEB" 1240 860 120 90
+sleep 12      # the page and its pictures
+FILES=$(open_win "cocon-files \$HOME/Pictures")
+place "$FILES" 760 500 1080 500
+vx "xdotool windowactivate $WEB" >/dev/null 2>&1
+pointer_away
+shot browser
+close_all "$WEB" "$FILES"
+
+# ---------- Welcome: the look page, then Optional Features ----------
+WEL=$(open_win "gooseberry-welcome")
+vx "xdotool windowactivate $WEL; sleep 0.5; xdotool key Return" >/dev/null 2>&1
+sleep 2
+pointer_away
+shot welcome
+close_all "$WEL"
+WEL=$(open_win "gooseberry-welcome --features")
+sleep 2
+pointer_away
+shot features
+close_all "$WEL"
+
+# ---------- the app grid (mixed mode) ----------
+vx "cocon-dash --toggle" >/dev/null 2>&1
+sleep 8      # the icons are loaded after the dash shows
 pointer_away
 shot apps
 vx "cocon-dash --hide" >/dev/null 2>&1
