@@ -155,7 +155,12 @@ close_all "$VIEW"
 theme mixed
 WEB=$(open_win "epiphany-browser https://gooseberryos.github.io/")
 place "$WEB" 1240 860 120 90
-sleep 12      # the page and its pictures
+# the page title shows once it has loaded; then its pictures
+for _ in $(seq 30); do
+  vx "xdotool getwindowname $WEB" 2>/dev/null | grep -q "Gooseberry OS" && break
+  sleep 2
+done
+sleep 6
 FILES=$(open_win "cocon-files \$HOME/Pictures")
 place "$FILES" 760 500 1080 500
 vx "xdotool windowactivate $WEB" >/dev/null 2>&1
