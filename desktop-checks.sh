@@ -140,8 +140,8 @@ vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
 check "_GTK_FRAME_EXTENTS listed for GTK (gtk-frame-extents=true)" \
   vx "xprop -root _NET_SUPPORTED | grep -q _GTK_FRAME_EXTENTS"
 check "a headerbar window draws full GTK decorations (frame extents set)" \
-  vx "xprop -id \$(xdotool search --name 'Cocon Edit' | tail -1) _GTK_FRAME_EXTENTS | grep -q '= [1-9]'"
-vx "wmctrl -r 'Cocon Edit' -b add,maximized_vert,maximized_horz" >/dev/null 2>&1; sleep 1
+  vx "xprop -id \$(xdotool search --name 'Text Editor' | tail -1) _GTK_FRAME_EXTENTS | grep -q '= [1-9]'"
+vx "wmctrl -r 'Text Editor' -b add,maximized_vert,maximized_horz" >/dev/null 2>&1; sleep 1
 vx "cocon-dash --overview" >/dev/null 2>&1; sleep 3
 check "the overview window is shown" vx "xdotool search --onlyvisible --name '^Cocon Dash\$'"
 python3 "$HERE/qmp.py" "$QMP_SOCK" screendump "$OUT/overview.png" >/dev/null 2>&1
@@ -152,7 +152,7 @@ from PIL import Image, ImageStat
 im = Image.open('$OUT/overview.png').convert('L')
 w, h = im.size
 sys.exit(ImageStat.Stat(im.crop((40, int(h * 0.78), w - 40, int(h * 0.92)))).mean[0] >= 70)"
-vx "cocon-dash --hide; wmctrl -c 'Cocon Edit'" >/dev/null 2>&1; sleep 1
+vx "cocon-dash --hide; wmctrl -c 'Text Editor'" >/dev/null 2>&1; sleep 1
 # the panel's start button: Activities, the overview first (patch 0024)
 vx "xdotool mousemove 26 14 click 1" >/dev/null 2>&1; sleep 2
 python3 "$HERE/qmp.py" "$QMP_SOCK" screendump "$OUT/activities.png" >/dev/null 2>&1
@@ -169,10 +169,11 @@ check "a second click closes it" vx "! xdotool search --onlyvisible --name '^Coc
 vx "xdotool mousemove 640 400" >/dev/null 2>&1
 # arrow keys in the app grid (patch 0024): Down chooses the first tile,
 # Up goes back to the text, Right moves along the row, Enter launches the
-# chosen tile. "terminal" finds Remote Connection, Settings and Xfce
-# Terminal, in that order: the third tile is the terminal.
+# chosen tile. "terminal" finds Xfce Terminal (name match first, patch
+# 0030), then Remote Connection and Settings (keyword matches): two steps
+# right and two back left land on the terminal again.
 vx "pkill -x xfce4-terminal; cocon-dash --toggle" >/dev/null 2>&1; sleep 2
-vx "xdotool type --delay 60 terminal; sleep 0.5; xdotool key Down Up Down Right Right Return" >/dev/null 2>&1
+vx "xdotool type --delay 60 terminal; sleep 0.5; xdotool key Down Up Down Right Right Left Left Return" >/dev/null 2>&1
 check "app grid: arrow keys and Enter launch the chosen app" \
   wait_for 10 vx "xdotool search --onlyvisible --class xfce4-terminal"
 vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
@@ -180,12 +181,20 @@ vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 # Super+A: the app grid (Openbox key; Super alone is the overview)
 vx "cocon-dash --hide; xdotool key super+a" >/dev/null 2>&1; sleep 2
 shot super-a
-check "Super+A opens the app grid (light, not the dark overview)" python3 -c "
+# both pages are on the dimmed wallpaper (patch 0030): the app grid is
+# told by its category list, the checked "All" pill lighter than the
+# wallpaper beside it, and the category labels below
+check "Super+A opens the app grid (categories, not the overview)" python3 -c "
 import sys
 from PIL import Image, ImageStat
 im = Image.open('$OUT/super-a.png').convert('L')
 w, h = im.size
-sys.exit(ImageStat.Stat(im.crop((w // 4, h // 3, w * 3 // 4, h * 2 // 3))).mean[0] < 120)"
+m = lambda b: ImageStat.Stat(im.crop(b))
+pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215))).mean[0]
+side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215))).mean[0]
+col = m((int(w * .055), int(h * .17), int(w * .18), int(h * .68))).stddev[0]
+print('pill %.1f beside %.1f column stddev %.1f' % (pill, side, col))
+sys.exit(0 if pill - side > 5 and col > 15 else 1)"
 vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
 # the dash covers the work area only (cocon patch 0028): the top panel
@@ -208,14 +217,30 @@ vx "xdotool key Return" >/dev/null 2>&1
 check "no app found: Enter searches the web (DuckDuckGo in the default browser)" \
   wait_for 20 vx "pgrep -a epiphany | grep -q 'duckduckgo.com/?q=zqxberry%20tea'"
 check "the dash closes after the web search" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
-vx "pkill -x epiphany; cocon-dash --hide" >/dev/null 2>&1; sleep 1
+vx "pkill -x epiphany; cocon-dash --hide" >/dev/null 2>&1
+# the browser must be gone first: when its window closes, Openbox gives
+# the focus back to an older window, and that must not happen while the
+# dash is open (the typed text would go there)
+wait_for 15 vx "! pgrep -x epiphany"; sleep 2
+
+# search order (cocon patch 0030): a name match comes first. "terminal"
+# is also a keyword of Remote Connection and Settings, which sort before
+# Xfce Terminal: Enter must start the terminal
+vx "pkill -x xfce4-terminal; pkill -x cocon-remote; cocon-dash --toggle" >/dev/null 2>&1; sleep 2
+vx "xdotool type --delay 60 'terminal'" >/dev/null 2>&1; sleep 1
+shot dash-search-order
+vx "xdotool key Return" >/dev/null 2>&1
+check "search: the app named after the text comes first (Enter starts Terminal)" \
+  wait_for 15 vx "pgrep -x xfce4-terminal"
+check "search: no other match started" vx "! pgrep -x cocon-remote && ! pgrep -x cocon-prefs"
+vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
 # running apps on the dock, none on the top bar (cocon -18, panel.conf
 # [windows] list=false): Text Editor is no favorite, it gets an icon
 # after a separator; a click on the focused app minimizes it
 shot dock-before
 vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1
-wait_for 15 vx "xdotool search --onlyvisible --name 'Cocon Edit'"; sleep 2
+wait_for 15 vx "xdotool search --onlyvisible --name 'Text Editor'"; sleep 2
 shot dock-running
 DOCK_ICON="$(python3 - "$OUT/dock-before.png" "$OUT/dock-running.png" <<'PY'
 import sys
@@ -239,7 +264,7 @@ import sys
 from PIL import Image, ImageStat
 im = Image.open('$OUT/dock-running.png').convert('L')
 sys.exit(ImageStat.Stat(im.crop((140, 4, 520, 26))).stddev[0] > 12)"
-EDW="$(vx "xdotool search --onlyvisible --name 'Cocon Edit' | tail -1")"
+EDW="$(vx "xdotool search --onlyvisible --name 'Text Editor' | tail -1")"
 if [ -n "$DOCK_ICON" ] && [ -n "$EDW" ]; then
   vx "xdotool windowactivate --sync $EDW; sleep 0.5; xdotool mousemove $DOCK_ICON click 1" >/dev/null 2>&1; sleep 1.5
   check "dock: a click on the focused app minimizes it" \
@@ -298,8 +323,16 @@ check "the panel and the dock use the dark variant by default" \
 # a close button (Openbox title layout "LC")
 check "title bars: GNOME's light grey with a close button only" \
   vssh "grep -qx 'window.active.title.bg.color: #dedad8' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
+# polish of gooseberry-desktop 0.5.3
+check "login screen names the session Gooseberry (Cocon's file diverted)" \
+  vssh "grep -qx 'Name=Gooseberry' /usr/share/xsessions/Cocon.desktop && test -f /usr/share/xsessions/Cocon.desktop.cocon && dpkg-divert --list /usr/share/xsessions/Cocon.desktop | grep -q gooseberry-settings"
+check "theme: 1px pane line and thin scrollbars" \
+  vssh "grep -q 'paned > separator' /usr/share/themes/Gooseberry/gtk-3.0/gtk.css && grep -q 'scrollbar:not(.overlay-indicator) slider' /usr/share/themes/Gooseberry/gtk-3.0/gtk.css"
+check "top bar clock: 24-hour time whatever the language" vssh "grep -qx '24h=true' /etc/xdg/cocon/panel.conf"
+check "System Monitor symbolic icon for the quick settings" \
+  vssh "test -f /usr/share/icons/Gooseberry/symbolic/apps/utilities-system-monitor-symbolic.svg"
 vx "(nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1; sleep 3
-eval "$(vx "xdotool search --onlyvisible --name 'Cocon Edit' | tail -1 | xargs -I{} xdotool getwindowgeometry --shell {}")"
+eval "$(vx "xdotool search --onlyvisible --name 'Text Editor' | tail -1 | xargs -I{} xdotool getwindowgeometry --shell {}")"
 shot 12e-title-bar
 # the title bar: the strip just above the client area (frame, not drawn by GTK)
 TB="$(python3 -c "
@@ -309,7 +342,7 @@ x, y, w = ${X:-0}, ${Y:-0}, ${WIDTH:-0}
 print(int(ImageStat.Stat(im.crop((x + w // 4, max(0, y - 12), x + w // 2, max(1, y - 4)))).mean[0]))" 2>/dev/null)"
 if [ "${TB:-0}" -ge 200 ] 2>/dev/null; then pass "mixed mode: the window title bar is light, as GNOME's" "brightness $TB"
 else fail "mixed mode: the window title bar is light, as GNOME's" "brightness '$TB'"; fi
-vx "wmctrl -c 'Cocon Edit'" >/dev/null 2>&1; sleep 1
+vx "wmctrl -c 'Text Editor'" >/dev/null 2>&1; sleep 1
 
 # GNOME's look for the quick settings: dark, as GNOME's
 vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
@@ -474,6 +507,7 @@ if wait_for 10 vssh "grep -q '3 packages can be updated' /tmp/notify.log"; then 
 else fail "update-check: notification for 3 updates"; fi
 vx "GOOSEBERRY_UPDATES=3 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
 sleep 1
+check "update-check: the notification has an Install Updates button" vssh "grep -q 'Install Updates' /tmp/notify.log"
 if [ "$(vssh "grep -c 'packages can be updated' /tmp/notify.log")" = 1 ]; then pass "update-check: the same count is not told twice"
 else fail "update-check: the same count is not told twice"; fi
 check "update-check service runs with the real apt count" \

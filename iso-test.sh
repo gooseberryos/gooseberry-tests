@@ -167,24 +167,33 @@ fi
 # ---------- 1. live session ----------
 log "Booting the ISO"
 vm cdrom
-sleep 8; shot 00-iso-boot-menu
-# the BIOS menu (syslinux) on the Gooseberry splash: logo and name in the
-# top part, as in gooseberry-live/config/bootloaders/syslinux_common
-SPLASH="$(dirname "$HERE")/gooseberry-live/config/bootloaders/syslinux_common/splash.png"
-if [ "${UEFI:-0}" != 1 ] && [ -f "$SPLASH" ]; then
-  check "boot menu shows the Gooseberry splash, not Debian's" python3 - "$OUT/00-iso-boot-menu.png" "$SPLASH" <<'PY2'
+# the menu is up for its 10 s countdown only: take the picture as soon as
+# the logo is drawn (up to 20 s), not after a fixed wait
+for _ in $(seq 20); do
+  sleep 1
+  qmp screendump "$OUT/00-iso-boot-menu.png" >/dev/null 2>&1 || continue
+  python3 -c "
 import sys
-from PIL import Image, ImageChops, ImageStat
-a = Image.open(sys.argv[1]).convert('L')
-b = Image.open(sys.argv[2]).convert('L')
-if a.size != b.size:
-    print('size', a.size, b.size); sys.exit(1)
-box = (0, 0, a.size[0], 180)
-d = ImageStat.Stat(ImageChops.difference(a.crop(box), b.crop(box))).mean[0]
-print('mean difference', d)
-sys.exit(0 if d < 8 else 1)
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); w, h = im.size
+box = im.crop((w // 2 - 80, 0, w // 2 + 80, h // 3))
+sys.exit(0 if sum(1 for r, g, b in box.getdata() if g > 150 and g > r + 30 and g > b + 30) > 400 else 1)" "$OUT/00-iso-boot-menu.png" 2>/dev/null && break
+done
+log "screenshot 00-iso-boot-menu.png"
+# the boot menu (GRUB, BIOS and UEFI alike): the Gooseberry theme at
+# 1024x768 or more (sharp text), the green logo in the top part
+check "boot menu shows the Gooseberry GRUB theme" python3 - "$OUT/00-iso-boot-menu.png" <<'PY2'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB')
+w, h = im.size
+if w < 1024:
+    print('size', im.size); sys.exit(1)
+box = im.crop((w // 2 - 80, 0, w // 2 + 80, h // 3))
+green = sum(1 for r, g, b in box.getdata() if g > 150 and g > r + 30 and g > b + 30)
+print('size', im.size, 'green logo pixels', green)
+sys.exit(0 if green > 400 else 1)
 PY2
-fi
 qmp key ret >/dev/null 2>&1      # the first menu entry, without waiting
 sleep 60
 for i in $(seq 40); do shot 01-live-desktop >/dev/null 2>&1; lively 01-live-desktop && break; sleep 5; done
@@ -209,6 +218,9 @@ check "Gooseberry packages installed" vssh "dpkg -s gooseberry-desktop gooseberr
 check "the installer is on the live dock" vssh "head -1 ~/.config/cocon/favorites | grep -qx calamares-install-debian.desktop"
 check "the installer launcher is named Install Gooseberry OS" \
   vssh "grep -qx 'Name=Install Gooseberry OS' /usr/share/gooseberry/applications/calamares-install-debian.desktop"
+B=/etc/calamares/branding/gooseberry
+check "installer: this release's version, Gooseberry stylesheet, hostname from the first name" \
+  vssh "! grep -q '@VERSION@' $B/branding.desc && grep -q 'versionedName: *Gooseberry OS [0-9]' $B/branding.desc && test -s $B/stylesheet.qss && grep -qF 'first}-gooseberry' /etc/calamares/modules/users.conf"
 check "no build-time apt proxy left in the image" vssh "! grep -rqis 'proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/"
 check "no floppy driver in the image" vssh '! ls /usr/lib/modules/*/kernel/drivers/block/floppy.ko* 2>/dev/null | grep -q .'
 check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"

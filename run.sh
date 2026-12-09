@@ -424,6 +424,14 @@ if [ "$DESKTOP" = 1 ]; then
   frame() { ls "$FRAMES"/frame-*.png | sed -n "$(( $1 + 1 ))p"; }
   grubf=$(sed -n 's/^grub=\([0-9]*\)$/\1/p' "$FRAMES/report.txt")
   [ -n "$grubf" ] && cp "$(frame "$grubf")" "$OUT/00-grub.png"
+  # GRUB fonts are 1-bit bitmaps: sharp only at a real resolution, not
+  # an 800x600 menu stretched by the screen (gooseberry-boot 0.5.3)
+  [ -n "$grubf" ] && check "GRUB menu at 1024x768 or more" python3 -c "
+import sys
+from PIL import Image
+w, h = Image.open(sys.argv[1]).size
+print(w, h)
+sys.exit(0 if w >= 1024 and h >= 768 else 1)" "$OUT/00-grub.png"
   if [ -n "$first" ]; then
     cp "$(frame $(( (first + last) / 2 )))" "$OUT/00a-boot-splash.png"
     cp "$(frame "$next")" "$OUT/00b-after-splash.png"
@@ -597,6 +605,19 @@ vx "xdotool mousemove $((DOCK_W / 2)) $((DOCK_Y + DOCK_H - DOCK_W / 2)) click 1"
 if wait_for 15 vx "xdotool search --onlyvisible --classname cocon-dash"; then pass "Show Applications opens the dash"
 else fail "Show Applications opens the dash"; fi
 sleep 1; shot 03d-dock-show-applications
+# the first open after login shows the app grid at once (cocon patch
+# 0030: the page was hidden before the first show), on the dimmed
+# wallpaper like the overview
+check "first Show Applications shows the app icons on the dimmed wallpaper" python3 - "$OUT/03d-dock-show-applications.png" <<'PY'
+import sys
+from PIL import Image, ImageStat
+im = Image.open(sys.argv[1]).convert('L')
+w, h = im.size
+grid = im.crop((int(w * .2), int(h * .18), int(w * .95), int(h * .7)))
+st = ImageStat.Stat(grid)
+print('grid stddev %.1f mean %.1f' % (st.stddev[0], st.mean[0]))
+sys.exit(0 if st.stddev[0] > 15 and st.mean[0] < 110 else 1)
+PY
 vx "cocon-dash --hide; xdotool mousemove $((ROOT_W / 2)) $((ROOT_H / 2))" >>"$OUT/run.log" 2>&1
 # intellihide: hidden while the maximized window covers it, back once it closes
 dock_conf 'position=left\nautohide=true'
@@ -672,6 +693,17 @@ else fail "pkexec asks and authorizes through lxpolkit" "rc=$(vssh 'cat /tmp/pke
 log "cocon-su through sudo"
 vx "rm -f /tmp/su.out; (cocon-su id -u > /tmp/su.out 2>&1; echo rc=\$? >> /tmp/su.out) >/dev/null 2>&1 &"
 sleep 4; shot 08-cocon-su
+# the desktop shows dimmed around the password card (cocon patch 0031),
+# not a black screen
+check "cocon-su: dimmed desktop around a card" python3 - "$OUT/08-cocon-su.png" <<'PY'
+import sys
+from PIL import Image, ImageStat
+im = Image.open(sys.argv[1]).convert('L')
+w, h = im.size
+edge = ImageStat.Stat(im.crop((0, h // 4, w // 5, h * 3 // 4)))
+print('edge mean %.1f stddev %.1f' % (edge.mean[0], edge.stddev[0]))
+sys.exit(0 if edge.mean[0] > 4 and edge.stddev[0] > 1.5 else 1)
+PY
 qmp type "$USER_PASS\\n"
 if wait_for 20 vssh "grep -qx 0 /tmp/su.out"; then pass "cocon-su runs a command as root (sudo)"
 else fail "cocon-su runs a command as root (sudo)" "$(vssh 'tr "\n" " " < /tmp/su.out' 2>/dev/null)"; fi
