@@ -410,7 +410,7 @@ vx "pkill -u $USER_NAME -x dbus-monitor" >/dev/null 2>&1
 # from the quick settings, as a user does: Networks…, the row, the password.
 log "Wi-Fi"
 WIFI_SSID="Gooseberry Test"; WIFI_PSK="berry-secret-42"
-vsudo "modprobe mac80211_hwsim radios=2" >>"$OUT/run.log" 2>&1
+vsudo "modprobe mac80211_hwsim radios=3" >>"$OUT/run.log" 2>&1
 wait_for 20 vssh "nmcli -t -f DEVICE device | grep -qx wlan1"
 # released by NetworkManager, wlan1 is taken down by wpa_supplicant a
 # moment later: hostapd starts after that
@@ -466,3 +466,106 @@ vx "xdotool mousemove $((CX + CW - 42)) $((CY + 33)) click 1" >/dev/null 2>&1
 check "Wi-Fi: on again, the saved network is joined without a password" \
   wait_for 40 vssh "nmcli -t -f DEVICE,STATE,CONNECTION device | grep -qx 'wlan0:connected:$WIFI_SSID'"
 vx "cocon-ctrl --hide" >/dev/null 2>&1
+
+# ---------- hidden Wi-Fi network (cocon patch 0027) ----------
+# A third radio, wlan2, is an access point that does not send its name;
+# it is joined from the quick settings: Networks…, Hidden Network…, its
+# name and password.
+log "Hidden Wi-Fi network"
+HID_SSID="Gooseberry Hidden"; HID_PSK="hidden-berry-77"
+vsudo "nmcli device set wlan2 managed no; sleep 3
+printf 'interface=wlan2\ndriver=nl80211\nssid=$HID_SSID\nignore_broadcast_ssid=1\nhw_mode=g\nchannel=6\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=$HID_PSK\n' > /tmp/ap2.conf
+hostapd -B /tmp/ap2.conf >/tmp/ap2.log 2>&1
+ip addr add 192.168.52.1/24 dev wlan2
+dnsmasq --conf-file=/dev/null --bind-interfaces --interface=wlan2 --except-interface=lo --port=0 --dhcp-range=192.168.52.10,192.168.52.50,1h --pid-file=/tmp/dnsmasq2.pid" >>"$OUT/run.log" 2>&1
+check "the hidden network is not listed by name" \
+  vsudo "nmcli device wifi rescan ifname wlan0 >/dev/null 2>&1; sleep 4; ! nmcli -t -f SSID device wifi list --rescan no | grep -qx '$HID_SSID'"
+vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
+eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
+CX=${X:-0}; CY=${Y:-0}; CW=${WIDTH:-384}
+vx "xdotool mousemove $((CX + CW - 123)) $((CY + 33)) click 1" >/dev/null 2>&1; sleep 4
+shot 19b-networks-footer
+# Hidden Network…: the left button under the network rows (one row: the
+# network in use)
+vx "xdotool mousemove $((CX + 70)) $((CY + ${HIDDEN_BTN_DY:-122})) click 1" >/dev/null 2>&1; sleep 1
+shot 19c-hidden-network-row
+vx "xdotool type --delay 30 '$HID_SSID'; xdotool key Tab; xdotool type --delay 30 '$HID_PSK'; xdotool key Return" >/dev/null 2>&1
+if wait_for 50 vssh "nmcli -t -f DEVICE,STATE,CONNECTION device | grep -qx 'wlan0:connected:$HID_SSID'"; then
+  pass "Wi-Fi: hidden network joined from the quick settings"
+else fail "Wi-Fi: hidden network joined from the quick settings" "$(vssh 'nmcli -t -f DEVICE,STATE,CONNECTION device | grep ^wlan0:; nmcli -t -f NAME connection show' | tr '\n' ' ')"; shot 19e-hidden-failed; fi
+check "Wi-Fi: the hidden connection is saved as hidden" \
+  vsudo "grep -qx hidden=true '/etc/NetworkManager/system-connections/$HID_SSID.nmconnection'"
+shot 19d-hidden-connected
+vx "cocon-ctrl --hide" >/dev/null 2>&1
+
+# ---------- panel: network icon follows NetworkManager (patch 0027) ----------
+log "Panel network icon"
+eval "$(vx 'for w in $(xdotool search --classname cocon-panel); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
+PX=${X:-0}; PY=${Y:-0}; PW=${WIDTH:-1280}; PH=${HEIGHT:-32}
+status_crop() { convert "$OUT/$1.png" -crop "220x${PH}+$((PX + PW - 220))+$PY" +repage "$OUT/$1-status.png" 2>/dev/null; }
+shot 20a-panel-online; status_crop 20a-panel-online
+vsudo "nmcli networking off" >/dev/null 2>&1; sleep 4
+shot 20b-panel-airplane; status_crop 20b-panel-airplane
+vsudo "nmcli networking on" >/dev/null 2>&1
+D=$(compare -metric AE -fuzz 10% "$OUT/20a-panel-online-status.png" "$OUT/20b-panel-airplane-status.png" null: 2>&1 | cut -d' ' -f1)
+if [ "${D%.*}" -gt 20 ] 2>/dev/null; then pass "panel icon changes when networking is off (airplane mode)" "$D pixels"
+else fail "panel icon changes when networking is off (airplane mode)" "$D pixels"; fi
+wait_for 40 vssh "nmcli -t -f DEVICE,STATE device | grep -q '^wlan0:connected'" >/dev/null 2>&1
+
+# ---------- sound: PipeWire and the panel volume ----------
+log "Sound"
+check "PipeWire is the sound server (pactl)" wait_for 20 vx "pactl info | grep -q 'Server Name: PulseAudio (on PipeWire'"
+check "a sound card in the VM (intel-hda)" vx "pactl list short sinks | grep -q alsa_output"
+vx "pactl set-sink-volume @DEFAULT_SINK@ 40%" >/dev/null 2>&1; sleep 1
+vol() { vx "pactl get-sink-volume @DEFAULT_SINK@ | grep -o '[0-9]*%' | head -1 | tr -d %"; }
+V0=$(vol)
+vx "xdotool mousemove $((PX + PW - 60)) $((PY + PH / 2)) click 4 sleep 0.3 click 4 sleep 0.3 click 4" >/dev/null 2>&1; sleep 2
+V1=$(vol)
+if [ -n "$V0" ] && [ -n "$V1" ] && [ "$V1" -gt "$V0" ]; then pass "scrolling on the panel status raises the volume" "$V0% -> $V1%"
+else fail "scrolling on the panel status raises the volume" "$V0% -> $V1%"; fi
+shot 21-panel-volume
+
+# battery: no VM check. QEMU has no battery device and Debian builds no
+# test_power module; the panel's battery code is Cocon's, unchanged.
+
+# ---------- obsolete hardware (gooseberry-settings 0.4.0) ----------
+log "Obsolete drivers"
+LM=$(vsudo "lsmod | grep -E '^(floppy|parport|parport_pc|pcspkr|lp|ppdev) ' | cut -d' ' -f1 | tr '\n' ' '; modprobe floppy 2>/dev/null && echo floppy-loads; modprobe parport_pc 2>/dev/null && echo parport-loads" 2>&1)
+if [ -z "$(echo $LM)" ]; then pass "floppy, parallel port and PC speaker drivers are not loaded and do not load"
+else fail "floppy, parallel port and PC speaker drivers are not loaded and do not load" "$(echo $LM)"; fi
+# dpkg path-exclude keeps files out of a package being unpacked; a file
+# already there stays: remove it, reinstall the kernel, it must not return
+KREL=$(vssh "uname -r")
+vsudo "rm -f /usr/lib/modules/$KREL/kernel/drivers/block/floppy.ko* /usr/lib/modules/$KREL/kernel/drivers/parport/parport_pc.ko*; DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall linux-image-$KREL" >>"$OUT/run.log" 2>&1
+if vssh "! ls /usr/lib/modules/$KREL/kernel/drivers/block/floppy.ko* /usr/lib/modules/$KREL/kernel/drivers/parport/parport_pc.ko* >/dev/null 2>&1 && test -d /usr/lib/modules/$KREL/kernel/drivers/net/ethernet && dpkg -L linux-image-$KREL | grep -q 'drivers/block/floppy.ko'"; then
+  pass "a kernel package installs without the obsolete drivers (dpkg path-exclude)"
+else fail "a kernel package installs without the obsolete drivers (dpkg path-exclude)"; fi
+
+# ---------- optional features (gooseberry-welcome) ----------
+log "Optional features"
+check "Printing installs through the features helper" \
+  vsudo "/usr/libexec/gooseberry/features install printing | tail -1 | grep -qx done && dpkg -s cups system-config-printer >/dev/null 2>&1 && systemctl is-active -q cups"
+check "Printing is removed through the features helper" \
+  vsudo "/usr/libexec/gooseberry/features remove printing | tail -1 | grep -qx done && ! dpkg -s cups 2>/dev/null | grep -q '^Status: install ok installed'"
+check "the features helper refuses an unknown feature" \
+  vsudo "/usr/libexec/gooseberry/features install 'bash;id' | grep -q '^error unknown feature'"
+# as a user does it: Optional Features, a switch, the password in the
+# polkit dialog (lxpolkit)
+vx "gooseberry-welcome --features >/dev/null 2>&1 &" >/dev/null 2>&1
+wait_for 15 vx "xdotool search --onlyvisible --classname gooseberry-welcome" >/dev/null 2>&1; sleep 2
+shot 23a-optional-features
+# ssh is no desktop session: the command waits until root has moved it
+# into the session's cgroup, where logind (and so polkit) sees it as part
+# of the active desktop session, as an app started from the dock
+vx "rm -f /tmp/feat.pid /tmp/feat.go; setsid sh -c 'echo \$\$ > /tmp/feat.pid; while [ ! -e /tmp/feat.go ]; do sleep 0.2; done; pkexec /usr/libexec/gooseberry/features install earlyoom' >/tmp/feat.log 2>&1 &" >/dev/null 2>&1
+wait_for 10 vssh "test -s /tmp/feat.pid" >/dev/null 2>&1
+vsudo "cat /tmp/feat.pid > /sys/fs/cgroup\$(grep -o '/user.slice/.*' /proc/\$(pgrep -u $USER_NAME -x cocon-session | head -1)/cgroup)/cgroup.procs" >>"$OUT/run.log" 2>&1
+vssh "touch /tmp/feat.go"
+if wait_for 15 vx "xdotool search --onlyvisible --classname lxpolkit"; then
+  sleep 1; shot 23b-polkit-dialog
+  vx "xdotool search --onlyvisible --classname lxpolkit windowactivate --sync; xdotool type --delay 40 '$USER_PASS'; xdotool key Return" >/dev/null 2>&1
+fi
+if wait_for 120 vssh "tail -1 /tmp/feat.log | grep -qx done && dpkg -s earlyoom 2>/dev/null | grep -q '^Status: install ok installed'"; then
+  pass "a feature installs as the user, after the password (pkexec, polkit)"
+else fail "a feature installs as the user, after the password (pkexec, polkit)" "$(vssh 'tail -3 /tmp/feat.log; cat /proc/$(cat /tmp/feat.pid)/cgroup' 2>&1 | tr '\n' ' ')"; fi
+vx "pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1

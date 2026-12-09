@@ -50,7 +50,7 @@ GB_DEBS=()
 if [ "$DESKTOP" = 1 ]; then
   GB_DIST="$(dirname "$HERE")/gooseberry-desktop/dist"
   GB_VER="$(ls -t "$GB_DIST"/gooseberry-settings_*_all.deb 2>/dev/null | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
-  for p in gooseberry-desktop gooseberry-settings gooseberry-theme gooseberry-boot; do
+  for p in gooseberry-desktop gooseberry-settings gooseberry-theme gooseberry-boot gooseberry-welcome; do
     GB_DEBS+=("$GB_DIST/${p}_${GB_VER}_all.deb")
   done
 fi
@@ -222,6 +222,7 @@ qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS"
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
   -smbios "type=1,serial=ds=nocloud;s=http://10.0.2.2:$HTTP_PORT/" \
   -vga none -device "VGA,edid=on,xres=${VGA_RES%x*},yres=${VGA_RES#*x}" -usb -device usb-tablet "${TP_OPT[@]}" "${DISPLAY_OPT[@]}" \
+  -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0 \
   -qmp unix:"$QMP_SOCK",server=on,wait=off \
   -serial file:"$OUT/serial.log" &
 QEMU_PID=$!
@@ -242,7 +243,7 @@ if [ -n "${APT_REPO:-}" ]; then
       '$APT_REPO' > /etc/apt/sources.list.d/gooseberry.sources" >>"$OUT/run.log" 2>&1 \
     || die "could not add the apt repository $APT_REPO"
   PKGS="cocon"
-  [ "$DESKTOP" = 1 ] && PKGS="gooseberry-desktop gooseberry-boot"
+  [ "$DESKTOP" = 1 ] && PKGS="gooseberry-desktop gooseberry-boot gooseberry-welcome"
 else
   scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$USER_NAME@127.0.0.1:/tmp/cocon.deb" >/dev/null || die "scp failed"
   PKGS=/tmp/cocon.deb
@@ -258,7 +259,7 @@ fi
 # recommended packages too, as a plain `apt install` gives users (Mesa, SVG loader)
 vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
   apt-get install -y -q -o APT::Install-Recommends=true xserver-xorg-core xserver-xorg-input-libinput dbus-user-session \
-    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA" \
+    fonts-dejavu-core adwaita-icon-theme xdotool wmctrl x11-utils x11-xserver-utils xdg-utils pkexec libglib2.0-bin $BROWSER $PKGS $EXTRA" \
   >"$OUT/apt.log" 2>&1 || die "apt-get failed (see $OUT/apt.log)"
 # the virtual touchpad must survive the reboot (/tmp is cleared)
 [ "$DESKTOP" = 1 ] && vsudo "install -D -m 644 /tmp/vtouchpad.py /usr/local/lib/gooseberry-tests/vtouchpad.py"
@@ -364,6 +365,28 @@ EOF2
   exit 0
 fi
 
+# cocon-dm follows screen changes (patch 0027): shrink the screen, grow it
+# back, the greeter must cover it all again (its right part too)
+log "Greeter after a screen size change"
+GXA='a=$(pgrep -a Xorg | grep -o -- "-auth [^ ]*" | head -1 | cut -d" " -f2); export DISPLAY=:0 XAUTHORITY=$a'
+GOUT=$(vsudo "$GXA; xrandr | awk '/ connected/{print \$1; exit}'" 2>/dev/null)
+GMODE=$(vsudo "$GXA; xrandr | awk '/\\*/{print \$1; exit}'" 2>/dev/null)
+vsudo "$GXA; xrandr --output $GOUT --mode 1024x768" >/dev/null 2>&1; sleep 3
+vsudo "$GXA; xrandr --output $GOUT --mode $GMODE" >/dev/null 2>&1; sleep 4
+shot 01b-greeter-resized
+right_picture() { python3 - "$OUT/$1.png" <<'PY'
+import sys
+from PIL import Image, ImageStat
+im = Image.open(sys.argv[1]).convert('L')
+w, h = im.size
+band = im.crop((int(w * 0.84), int(h * 0.50), w, int(h * 0.95)))
+sys.exit(0 if ImageStat.Stat(band).stddev[0] > 3 else 1)
+PY
+}
+if [ -n "$GOUT" ] && [ -n "$GMODE" ] && right_picture 01b-greeter-resized; then
+  pass "login screen covers the screen again after a size change" "$GOUT 1024x768 -> $GMODE"
+else fail "login screen covers the screen again after a size change" "output '$GOUT' mode '$GMODE'"; fi
+
 log "Wrong password at the greeter"
 qmp type 'wrongpassword\n'; sleep 6
 if vsudo "journalctl -b -u cocon-dm --no-pager" | grep -q "failed login"; then
@@ -394,6 +417,29 @@ for p in cocon-session cocon-panel cocon-dock cocon-files lxpolkit; do
 done
 sleep 6
 shot 03-desktop
+
+# ---------- Gooseberry Welcome, shown once at the first login ----------
+if [ "$DESKTOP" = 1 ]; then
+  log "Gooseberry Welcome"
+  welcome_win() { vx "xdotool search --onlyvisible --classname gooseberry-welcome | head -1" | grep -q .; }
+  welcome_gone() { ! welcome_win; }
+  if wait_for 30 welcome_win; then
+    pass "Welcome opens at the first login"
+    sleep 2; shot 03w1-welcome
+    # Enter presses the focused Next button (Get Started, Next, Start Using)
+    for pg in 2-look 3-features 4-tips; do
+      vx "xdotool search --onlyvisible --classname gooseberry-welcome windowactivate; sleep 0.5; xdotool key Return" >/dev/null 2>&1
+      sleep 2; shot 03w$pg
+    done
+    vx "xdotool search --onlyvisible --classname gooseberry-welcome windowactivate; sleep 0.5; xdotool key Return" >/dev/null 2>&1
+    check "Welcome closes with Start Using Gooseberry" wait_for 10 welcome_gone
+    check "Welcome is not shown again (welcome-done)" \
+      vssh "test -f ~/.config/gooseberry/welcome-done && gooseberry-welcome --first-run"
+  else
+    fail "Welcome opens at the first login" "$(vx 'wmctrl -l' 2>&1 | tr '\n' ' ')"
+  fi
+  vx "pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+fi
 
 # ---------- desktop checks ----------
 # The dock hides while a normal window is open: close the welcome
