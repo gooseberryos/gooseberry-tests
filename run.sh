@@ -425,8 +425,10 @@ if [ "$DESKTOP" = 1 ]; then
   grubf=$(sed -n 's/^grub=\([0-9]*\)$/\1/p' "$FRAMES/report.txt")
   [ -n "$grubf" ] && cp "$(frame "$grubf")" "$OUT/00-grub.png"
   # GRUB fonts are 1-bit bitmaps: sharp only at a real resolution, not
-  # an 800x600 menu stretched by the screen (gooseberry-boot 0.5.3)
-  [ -n "$grubf" ] && check "GRUB menu at 1024x768 or more" python3 -c "
+  # an 800x600 menu stretched by the screen (gooseberry-boot 0.5.3). BIOS
+  # only: on UEFI GRUB keeps the firmware's mode, the panel's own size on
+  # real computers (OVMF starts at 800x600)
+  [ -n "$grubf" ] && [ "${UEFI:-0}" != 1 ] && check "GRUB menu at 1024x768 or more" python3 -c "
 import sys
 from PIL import Image
 w, h = Image.open(sys.argv[1]).size
