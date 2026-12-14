@@ -734,6 +734,28 @@ sleep 4; shot 10-greeter-after-logout
 vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1
 vssh "cat ~/.cache/cocon-dm-session.log ~/.xsession-errors" > "$OUT/session.log" 2>&1
 
+# ---------- power off from the desktop ----------
+# as a user does it: log in, quick settings, the power button, Shut Down
+# (focused in the power dialog: Enter). The machine must go off: Debian
+# has poweroff in /usr/sbin, out of a user's PATH (cocon-logout now asks
+# systemctl). Not with KEEP=1, which leaves the VM running.
+if [ "${KEEP:-0}" != 1 ]; then
+  log "Shut Down from the power dialog"
+  qmp type "$USER_PASS\\n"
+  if wait_for 60 vssh "pgrep -u $USER_NAME -x cocon-panel"; then
+    sleep 8
+    vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
+    eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
+    vx "xdotool mousemove $(( ${X:-0} + ${WIDTH:-0} - 38 )) $(( ${Y:-0} + ${HEIGHT:-0} - 36 )) click 1" >/dev/null 2>&1
+    wait_for 10 vx "xdotool search --onlyvisible --name '^Power Off\$'" >/dev/null 2>&1; sleep 1
+    shot 24-power-off-dialog
+    vx "xdotool key Return" >/dev/null 2>&1
+    off() { ! kill -0 "$QEMU_PID" 2>/dev/null || grep -q '^State:.*Z' "/proc/$QEMU_PID/status" 2>/dev/null; }
+    if wait_for 90 off; then pass "Shut Down in the power dialog powers the machine off"
+    else fail "Shut Down in the power dialog powers the machine off"; fi
+  else fail "Shut Down in the power dialog powers the machine off" "no session after the second login"; fi
+fi
+
 # ---------- result ----------
 { echo; echo "Passed: $PASSED  Failed: $FAILED"; echo "Results: $OUT"; } | tee -a "$REPORT"
 # a page with the checks and every screenshot; opened in the browser

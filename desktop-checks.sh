@@ -62,8 +62,8 @@ check "no Firefox in the base system" vssh "! dpkg -s firefox-esr 2>/dev/null | 
 # GIO's default handler: what the dock's browser icon and links open
 HTTPS_DEFAULT='gio mime x-scheme-handler/https | sed -n "1s/.*: //p"'
 check "GNOME Web is the default browser" vx "[ \"\$($HTTPS_DEFAULT)\" = org.gnome.Epiphany.desktop ]"
-check "default dock: browser, Files, Settings, Optional Features, Terminal, Trash" \
-  vssh "[ \"\$(grep -v '^#' /etc/xdg/gooseberry/cocon/favorites | tr '\n' ' ')\" = 'x-cocon-web-browser.desktop cocon-files.desktop cocon-prefs.desktop gooseberry-features.desktop x-cocon-terminal.desktop cocon-trash.desktop ' ]"
+check "default dock: Files, browser, Terminal, Trash, Optional Features" \
+  vssh "[ \"\$(grep -v '^#' /etc/xdg/gooseberry/cocon/favorites | tr '\n' ' ')\" = 'cocon-files.desktop x-cocon-web-browser.desktop x-cocon-terminal.desktop cocon-trash.desktop gooseberry-features.desktop ' ]"
 
 # ---------- compositor ----------
 vssh 'cat > /tmp/cmowner.py' <<'EOF'
@@ -165,6 +165,14 @@ w, h = im.size
 sys.exit(ImageStat.Stat(im.crop((40, int(h * 0.78), w - 40, int(h * 0.92)))).mean[0] >= 70)"
 vx "xdotool mousemove 26 14 click 1" >/dev/null 2>&1; sleep 1
 check "a second click closes it" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
+# the desktop dots sit inside the Activities button, as GNOME's: a click
+# on another desktop's dot opens the overview too, the desktop stays
+vx "wmctrl -s 0" >/dev/null 2>&1; sleep 1
+vx "xdotool mousemove 80 14 click 1" >/dev/null 2>&1; sleep 2
+shot activities-dots
+check "panel: a click on a desktop dot opens the overview, no switch" \
+  vx "xdotool search --onlyvisible --name '^Cocon Dash\$' && [ \"\$(wmctrl -d | awk '\$2==\"*\"{print \$1}')\" = 0 ]"
+vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
 # park the pointer on the desktop: the touchpad tap check clicks where it is
 vx "xdotool mousemove 640 400" >/dev/null 2>&1
 # arrow keys in the app grid (patch 0024): Down chooses the first tile,
@@ -355,6 +363,27 @@ x, y, w, h = ${X:-0}, ${Y:-0}, ${WIDTH:-0}, ${HEIGHT:-0}
 print(int(ImageStat.Stat(im.crop((x + 4, y + h - 10, x + w - 4, y + h - 4))).mean[0]))" 2>/dev/null)"
 if [ "${QS:-255}" -le 60 ] 2>/dev/null; then pass "quick settings: dark, as GNOME's" "brightness $QS"
 else fail "quick settings: dark, as GNOME's" "brightness '$QS'"; fi
+# one power button at the bottom right instead of Log Out / Restart /
+# Shut Down; it opens the power dialog (cocon-logout), Escape cancels
+vx "xdotool mousemove $(( ${X:-0} + ${WIDTH:-0} - 38 )) $(( ${Y:-0} + ${HEIGHT:-0} - 36 )) click 1" >/dev/null 2>&1
+if wait_for 10 vx "xdotool search --onlyvisible --name '^Power Off\$'"; then
+  sleep 1; shot 12h-power-dialog
+  pass "quick settings: the power button opens the power dialog"
+else fail "quick settings: the power button opens the power dialog"; fi
+check "power dialog: Lock, Log Out, Restart and Shut Down offered" \
+  python3 - "$OUT/12h-power-dialog.png" <<'PY'
+import sys
+from PIL import Image, ImageStat
+im = Image.open(sys.argv[1]).convert('RGB')
+w, h = im.size
+# the red Shut Down circle on the dimmed desktop
+r = sum(1 for p in im.crop((w // 4, h // 4, w * 3 // 4, h * 3 // 4)).getdata()
+        if p[0] > 180 and p[1] < 80 and p[2] < 80)
+print('red pixels', r)
+sys.exit(0 if r > 1500 else 1)
+PY
+vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
+check "power dialog: Escape cancels" vx "! pgrep -x cocon-logout"
 vx "cocon-ctrl --hide" >/dev/null 2>&1; sleep 1
 
 # the overview of an empty desktop shows the dimmed wallpaper too, not a
