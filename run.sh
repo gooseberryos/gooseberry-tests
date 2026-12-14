@@ -129,7 +129,7 @@ vsudo() { vssh "echo $USER_PASS | sudo -S -p '' sh -c $(printf '%q' "$*")"; }
 # a command inside the user's graphical session: the environment of its
 # cocon-panel (display, D-Bus, locale), not the one ssh brings from the host
 SESSION_ENV='unset LANG LANGUAGE $(env | sed -n "s/^\(LC_[A-Z_]*\)=.*/\1/p");
-  p=$(pgrep -u $(id -u) -nx cocon-panel);
+  p=$(pgrep -u $(id -u) -nx cocon-panel || pgrep -u $(id -u) -nx cocon-session);
   while IFS= read -r -d "" v; do case "$v" in LANG=*|LANGUAGE=*|LC_*|DISPLAY=*|XAUTHORITY=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_*|PATH=*) export "$v";; esac; done < /proc/$p/environ;' 
 vx() { vssh "$SESSION_ENV $*"; }
 qmp() { python3 "$HERE/qmp.py" "$QMP_SOCK" "$@"; }
@@ -747,7 +747,7 @@ if [ "${KEEP:-0}" != 1 ]; then
     vx "cocon-ctrl --show" >/dev/null 2>&1; sleep 2
     eval "$(vx 'for w in $(xdotool search --classname cocon-ctrl); do xwininfo -id $w | grep -q IsViewable && { xdotool getwindowgeometry --shell $w; break; }; done')"
     vx "xdotool mousemove $(( ${X:-0} + ${WIDTH:-0} - 38 )) $(( ${Y:-0} + ${HEIGHT:-0} - 36 )) click 1" >/dev/null 2>&1
-    wait_for 10 vx "xdotool search --onlyvisible --name '^Power Off\$'" >/dev/null 2>&1; sleep 1
+    wait_for 10 vx "xdotool search --onlyvisible --name '^Leave\$'" >/dev/null 2>&1; sleep 1
     shot 24-power-off-dialog
     vx "xdotool key Return" >/dev/null 2>&1
     off() { ! kill -0 "$QEMU_PID" 2>/dev/null || grep -q '^State:.*Z' "/proc/$QEMU_PID/status" 2>/dev/null; }

@@ -203,6 +203,22 @@ side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215))).mean[0]
 col = m((int(w * .055), int(h * .17), int(w * .18), int(h * .68))).stddev[0]
 print('pill %.1f beside %.1f column stddev %.1f' % (pill, side, col))
 sys.exit(0 if pill - side > 5 and col > 15 else 1)"
+# Super+A again closes the app grid, as GNOME's
+vx "xdotool key super+a" >/dev/null 2>&1; sleep 2
+check "Super+A again closes the app grid" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
+# from the overview, Super+A goes to the app grid
+vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2
+vx "xdotool key super+a" >/dev/null 2>&1; sleep 2
+shot super-a-from-overview
+check "Super+A in the overview opens the app grid" python3 -c "
+import sys
+from PIL import Image, ImageStat
+im = Image.open('$OUT/super-a-from-overview.png').convert('L')
+w, h = im.size
+m = lambda b: ImageStat.Stat(im.crop(b))
+pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215))).mean[0]
+side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215))).mean[0]
+sys.exit(0 if pill - side > 5 else 1)"
 vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
 # the dash covers the work area only (cocon patch 0028): the top panel
@@ -363,14 +379,14 @@ x, y, w, h = ${X:-0}, ${Y:-0}, ${WIDTH:-0}, ${HEIGHT:-0}
 print(int(ImageStat.Stat(im.crop((x + 4, y + h - 10, x + w - 4, y + h - 4))).mean[0]))" 2>/dev/null)"
 if [ "${QS:-255}" -le 60 ] 2>/dev/null; then pass "quick settings: dark, as GNOME's" "brightness $QS"
 else fail "quick settings: dark, as GNOME's" "brightness '$QS'"; fi
-# one power button at the bottom right instead of Log Out / Restart /
-# Shut Down; it opens the power dialog (cocon-logout), Escape cancels
+# Leave… at the bottom right instead of Log Out / Restart / Shut Down; it
+# opens the Leave dialog (cocon-logout), Escape cancels
 vx "xdotool mousemove $(( ${X:-0} + ${WIDTH:-0} - 38 )) $(( ${Y:-0} + ${HEIGHT:-0} - 36 )) click 1" >/dev/null 2>&1
-if wait_for 10 vx "xdotool search --onlyvisible --name '^Power Off\$'"; then
+if wait_for 10 vx "xdotool search --onlyvisible --name '^Leave\$'"; then
   sleep 1; shot 12h-power-dialog
-  pass "quick settings: the power button opens the power dialog"
-else fail "quick settings: the power button opens the power dialog"; fi
-check "power dialog: Lock, Log Out, Restart and Shut Down offered" \
+  pass "quick settings: Leave… opens the Leave dialog"
+else fail "quick settings: Leave… opens the Leave dialog"; fi
+check "Leave dialog: the red Shut Down tile is there" \
   python3 - "$OUT/12h-power-dialog.png" <<'PY'
 import sys
 from PIL import Image, ImageStat
@@ -383,8 +399,73 @@ print('red pixels', r)
 sys.exit(0 if r > 1500 else 1)
 PY
 vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
-check "power dialog: Escape cancels" vx "! pgrep -x cocon-logout"
+check "Leave dialog: Escape cancels" vx "! pgrep -x cocon-logout"
 vx "cocon-ctrl --hide" >/dev/null 2>&1; sleep 1
+# the quick settings dropdown is showing: a mapped cocon-ctrl window more
+# than 100 px tall (not a helper window)
+qs_open() {
+  vx 'for w in $(xdotool search --classname cocon-ctrl); do i=$(xwininfo -id $w); grep -q IsViewable <<<"$i" && [ "$(sed -n "s/ *Height: //p" <<<"$i")" -gt 100 ] && exit 0; done; exit 1' >/dev/null 2>&1
+}
+# the power icon in the top bar's corner opens the Leave dialog too
+SW="$(vx 'xdotool getdisplaygeometry' 2>/dev/null | cut -d' ' -f1)"
+vx "xdotool mousemove $(( ${SW:-1280} - 18 )) 14 click 1" >/dev/null 2>&1
+if wait_for 10 vx "xdotool search --onlyvisible --name '^Leave\$'"; then
+  pass "top bar: the power icon in the corner opens the Leave dialog"
+else fail "top bar: the power icon in the corner opens the Leave dialog"; fi
+shot 12i-corner-leave
+vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
+if qs_open; then fail "top bar: the corner icon leaves the quick settings closed"
+else pass "top bar: the corner icon leaves the quick settings closed"; fi
+
+# a click on the battery itself (its drawing, not the percent) opens the
+# quick settings. QEMU has no battery: the panel fakes one
+# (COCON_PANEL_TEST_BAT). The battery is found as the columns that change
+# between a full and an almost empty one (fill width, red when low).
+# start a command as an app of the desktop session: moved into the
+# session's cgroup (logind, polkit and the sound server see it as the
+# session's own), as the features check does
+in_session() {
+  vx "rm -f /tmp/ins.pid /tmp/ins.go; setsid sh -c 'echo \$\$ > /tmp/ins.pid; while [ ! -e /tmp/ins.go ]; do sleep 0.2; done; exec $1' >/dev/null 2>&1 < /dev/null &" >/dev/null 2>&1
+  wait_for 10 vssh "test -s /tmp/ins.pid" >/dev/null 2>&1
+  vsudo "cat /tmp/ins.pid > /sys/fs/cgroup\$(grep -o '/user.slice/.*' /proc/\$(pgrep -u $USER_NAME -x cocon-session | head -1)/cgroup)/cgroup.procs" >>"$OUT/run.log" 2>&1
+  vssh "touch /tmp/ins.go"
+}
+panel_bat() {
+  vx "pkill -x cocon-panel" >/dev/null 2>&1; sleep 1
+  in_session "env COCON_PANEL_TEST_BAT=$1 cocon-panel"
+  sleep 4
+}
+# same number of digits: the icons beside it stay in place
+panel_bat 90; shot bat-90
+panel_bat 40; shot bat-40
+BX="$(python3 - "$OUT/bat-90.png" "$OUT/bat-40.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(f).convert('RGB') for f in sys.argv[1:3])
+# changed columns: the battery fill (90 % against 40 %), then the digit
+w = a.size[0]
+# right of the clock (its minute may change between the two pictures)
+x0 = w * 3 // 4
+d = ImageChops.difference(a.crop((x0, 4, w, 26)), b.crop((x0, 4, w, 26))).convert('L')
+cols = [x for x in range(d.size[0]) if max(d.crop((x, 0, x + 1, d.size[1])).getdata()) > 60]
+# the leftmost changed column is inside the battery drawing (the fill
+# between 40 % and 90 %)
+print(x0 + cols[0] + 2 if cols else '')
+PY
+)"
+if [ -n "$BX" ]; then
+  vx "xdotool mousemove $BX 15 click 1" >/dev/null 2>&1; sleep 2
+  shot bat-click
+  if qs_open; then
+    pass "top bar: a click on the battery opens the quick settings" "x=$BX"
+  else fail "top bar: a click on the battery opens the quick settings" "x=$BX"; fi
+else fail "top bar: a click on the battery opens the quick settings" "battery not found"; fi
+# back to a normal panel; the quick settings start again on demand
+vx "cocon-ctrl --hide; pkill -x cocon-panel" >/dev/null 2>&1; sleep 1
+in_session cocon-panel; sleep 3
+# the pointer back to the middle of the screen: left on the top bar, the
+# touchpad checks below would tap and scroll on its icons (the volume)
+vx "xdotool mousemove $(( ${SW:-1280} / 2 )) 400" >/dev/null 2>&1
 
 # the overview of an empty desktop shows the dimmed wallpaper too, not a
 # flat colour (cocon patch 0029)
@@ -668,6 +749,27 @@ vx "xdotool mousemove $((PX + PW - 60)) $((PY + PH / 2)) click 4 sleep 0.3 click
 V1=$(vol)
 if [ -n "$V0" ] && [ -n "$V1" ] && [ "$V1" -gt "$V0" ]; then pass "scrolling on the panel status raises the volume" "$V0% -> $V1%"
 else fail "scrolling on the panel status raises the volume" "$V0% -> $V1%"; fi
+# the laptop volume keys (Openbox runs /usr/libexec/gooseberry/keys)
+vx "xdotool key XF86AudioLowerVolume" >/dev/null 2>&1; sleep 1; V2=$(vol)
+vx "xdotool key XF86AudioRaiseVolume XF86AudioRaiseVolume" >/dev/null 2>&1; sleep 1; V3=$(vol)
+if [ -n "$V2" ] && [ -n "$V3" ] && [ "$V2" -lt "$V1" ] && [ "$V3" -gt "$V2" ]; then
+  pass "volume keys lower and raise the volume" "$V1% -> $V2% -> $V3%"
+else fail "volume keys lower and raise the volume" "$V1% -> $V2% -> $V3%"; fi
+# the brightness keys: bound to the keys helper, which asks logind.
+# QEMU has no backlight: the helper is run from inside the desktop
+# session (moved into its cgroup, as an app of the session) on a fake
+# backlight folder, and logind must refuse only the missing device, not
+# the caller (no seat, access denied): with a real panel it sets it.
+check "brightness keys bound to the keys helper" \
+  vssh "grep -q 'XF86MonBrightnessUp' /etc/xdg/gooseberry/openbox/rc.xml && grep -q 'keys brightness-up' /etc/xdg/gooseberry/openbox/rc.xml && test -x /usr/libexec/gooseberry/keys"
+vx "rm -rf /tmp/fakebl /tmp/bl.pid /tmp/bl.go; mkdir -p /tmp/fakebl/gb_backlight; echo 100 > /tmp/fakebl/gb_backlight/max_brightness; echo 50 > /tmp/fakebl/gb_backlight/brightness; echo raw > /tmp/fakebl/gb_backlight/type; setsid sh -c 'echo \$\$ > /tmp/bl.pid; while [ ! -e /tmp/bl.go ]; do sleep 0.2; done; GOOSEBERRY_BACKLIGHT_DIR=/tmp/fakebl /usr/libexec/gooseberry/keys brightness-up' >/tmp/bl.log 2>&1 &" >/dev/null 2>&1
+wait_for 10 vssh "test -s /tmp/bl.pid" >/dev/null 2>&1
+vsudo "cat /tmp/bl.pid > /sys/fs/cgroup\$(grep -o '/user.slice/.*' /proc/\$(pgrep -u $USER_NAME -x cocon-session | head -1)/cgroup)/cgroup.procs" >>"$OUT/run.log" 2>&1
+vssh "touch /tmp/bl.go"; sleep 3
+BL="$(vssh 'cat /tmp/bl.log' 2>/dev/null | tr '\n' ' ')"
+if grep -q "backlight:gb_backlight" <<<"$BL" && ! grep -qiE "seat|denied|not allowed" <<<"$BL"; then
+  pass "brightness key: logind accepts the desktop session's call" "$BL"
+else fail "brightness key: logind accepts the desktop session's call" "$BL"; fi
 shot 21-panel-volume
 
 # battery: no VM check. QEMU has no battery device and Debian builds no
