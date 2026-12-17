@@ -27,7 +27,7 @@ import sys
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SITE_URL = "https://gooseberryos.github.io"
+SITE_URL = "https://gooseberryos.org"
 REPO_URL = "https://github.com/gooseberryos/gooseberry-tests"
 SHOT_W = 960
 HISTORY_MAX = 30

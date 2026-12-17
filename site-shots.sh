@@ -30,7 +30,7 @@ WORK="${WORK:-/var/tmp/gooseberry-vm}"
 OUTDIR="${1:-$WORK/site-shots-$(date +%Y%m%d-%H%M%S)}"
 ENVF="$WORK/site-shots.env"
 W=1920 H=1080
-SITE_URL="${SITE_URL:-https://gooseberryos.github.io/}"
+SITE_URL="${SITE_URL:-https://gooseberryos.org/}"
 mkdir -p "$OUTDIR"
 log() { echo "[$(date +%T)] $*"; }
 
