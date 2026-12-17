@@ -1162,9 +1162,9 @@ if python3 - "$OUT/maximized-corners.png" "$WAX" "$WAY" <<'PY'
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert('RGB'); x, y = int(sys.argv[2]), int(sys.argv[3])
-# the title bar's own colour reaches its very corner (rounded: the panel or
-# the wallpaper shows there)
-c, inside = im.getpixel((x, y)), im.getpixel((x + 14, y + 4))
+# the window's top edge (its 1 px border line) reaches its very corner
+# (rounded: the panel or the wallpaper shows there)
+c, inside = im.getpixel((x, y)), im.getpixel((x + 14, y))
 sys.exit(0 if max(abs(a - b) for a, b in zip(c, inside)) <= 12 else 1)
 PY
 then pass "a maximized window has square corners"; else fail "a maximized window has square corners"; fi
