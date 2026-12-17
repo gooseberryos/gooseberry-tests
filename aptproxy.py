@@ -28,9 +28,24 @@ HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding",
        "te", "trailer", "upgrade", "proxy-authorization"}
 
 
+# The guest reaches the host as 10.0.2.2 (QEMU user networking); the proxy
+# runs on the host, where that address is 127.0.0.1.
+GUEST_HOST = "10.0.2.2"
+
+
+def host_url(url):
+    u = urllib.parse.urlsplit(url)
+    if u.hostname != GUEST_HOST:
+        return url
+    netloc = "127.0.0.1" + (f":{u.port}" if u.port else "")
+    return urllib.parse.urlunsplit(u._replace(netloc=netloc))
+
+
 def cache_path(url):
     u = urllib.parse.urlsplit(url)
     if u.query or not u.path.endswith((".deb", ".udeb")) or ".." in u.path:
+        return None
+    if u.hostname == GUEST_HOST:  # a test repository on the host: rebuilt often
         return None
     return os.path.join(CACHE, u.hostname or "_", u.path.lstrip("/"))
 
@@ -68,7 +83,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_file(cp)
             return
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP | {"host"}}
-        req = urllib.request.Request(url, headers=hdrs, method=self.command)
+        req = urllib.request.Request(host_url(url), headers=hdrs, method=self.command)
         try:
             up = urllib.request.urlopen(req, timeout=60)
         except urllib.error.HTTPError as e:
