@@ -343,6 +343,12 @@ calkey() { vx "$CALWIN windowactivate; sleep 0.5; xdotool key --clearmodifiers $
 calkey alt+n; shot 11-cal-location
 calkey alt+n; shot 12-cal-keyboard
 calkey alt+n 5; shot 13-cal-partition
+if [ "${DUALBOOT:-0}" = 1 ]; then
+  # "Install alongside" waits for the partition to shrink: a click on the
+  # NTFS partition (the long bar in "Current"); the split comes preset
+  vx "$CALWIN windowactivate; sleep 0.5; xdotool mousemove 780 583 click 1" >/dev/null 2>&1; sleep 3
+  shot 13c-cal-alongside
+fi
 if [ "${CRYPT:-0}" = 1 ]; then
   # "Encrypt system" (Alt+R), then the passphrase twice in the fields
   # that appear beside it
