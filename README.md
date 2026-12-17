@@ -19,6 +19,8 @@ The exit status is 0 when every check passes.
 MEM=4096 SETTLE=120 ./bench.sh gooseberry gnome   # the website comparison
 ./fm-bench.sh                 # file managers: disk, start time, memory
 APT_REPO=https://gooseberryos.github.io/apt ./run.sh --desktop   # install from the apt repository
+./upgrade-test.sh NEW_REPO       # install from the published repo, upgrade to NEW_REPO
+./hwtest-vm.sh [stick.img|ISO] # the hardware test stick, booted from USB with Secure Boot
 ```
 
 ## What it does
@@ -103,6 +105,16 @@ because the cloud image also uses a serial console, which laptops do not.
 
 `UEFI=1` boots the VM with OVMF instead of SeaBIOS, the path of most
 laptops (EFI framebuffer, then simpledrm, then the real DRM driver).
+
+## Hardware test stick (`hwtest-vm.sh`)
+
+The image has a boot entry "Test this computer" that starts
+`gooseberry-hwtest` (in gooseberry-live) in the live session; it saves
+its report on the stick's GBREPORTS partition (`make-test-stick.sh` in
+gooseberry-live adds it to an ISO). `hwtest-vm.sh` plugs the stick image
+into a UEFI VM with Secure Boot as a USB disk, picks the entry, answers
+the questions (a volume key is pressed through QEMU), runs suspend and
+resume, and then reads the report back from the image.
 
 ## Trying it by hand (`try.sh`)
 

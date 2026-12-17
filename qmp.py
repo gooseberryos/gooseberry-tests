@@ -84,6 +84,8 @@ def main():
             q.keys(char_codes(ch))
     elif op == 'key':
         q.keys(sys.argv[3].split('+'))
+    elif op == 'cmd':
+        q.cmd(sys.argv[3])
     elif op == 'quit':
         q.cmd('quit')
     elif op == 'snapshot':
