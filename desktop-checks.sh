@@ -14,6 +14,55 @@ if grep -q gooseberry <<<"$OBCONF" || ! vssh "test -e ~/.config/openbox/rc.xml";
 else fail "Openbox reads the Gooseberry rc.xml" "$OBCONF"; fi
 check "Openbox theme is Gooseberry" vx "xprop -root _OB_THEME | grep -q '\"Gooseberry\"'"
 
+# ---------- system identity (gooseberry-base) ----------
+check "os-release: ID=gooseberry, ID_LIKE=debian, codename trixie" \
+  vssh '. /etc/os-release && [ "$ID" = gooseberry ] && [ "$ID_LIKE" = debian ] && [ "$VERSION_CODENAME" = trixie ] && case "$PRETTY_NAME" in "Gooseberry OS "*) ;; *) exit 1;; esac'
+check "os-release version is the package version" \
+  vssh '. /etc/os-release && [ "$VERSION_ID" = "$(dpkg-query -W -f "\${Version}" gooseberry-base)" ]'
+check "hostnamectl names Gooseberry OS" vssh "hostnamectl | grep -q 'Operating System: Gooseberry OS'"
+check "/etc/issue and issue.net name Gooseberry OS" vssh "grep -q '^Gooseberry OS' /etc/issue && grep -q '^Gooseberry OS' /etc/issue.net"
+check "Debian's os-release, issue and issue.net diverted" \
+  vssh "[ \$(dpkg-divert --list gooseberry-base | grep -c 'to /.*\.debian by gooseberry-base') = 3 ] && test -f /usr/lib/os-release.debian && test -f /etc/issue.debian"
+check "/etc/debian_version untouched" vssh "dpkg -S /etc/debian_version | grep -q '^base-files:'"
+check "GRUB_DISTRIBUTOR (EFI directory) stays Debian" \
+  vssh "sh -c '. /etc/default/grub; for f in /etc/default/grub.d/*.cfg; do . \$f; done 2>/dev/null; case \$GRUB_DISTRIBUTOR in Debian*) ;; *) echo \$GRUB_DISTRIBUTOR; exit 1;; esac'"
+# UEFI: Debian's shim and signed GRUB in /EFI/debian, as Secure Boot needs
+if vssh "test -d /sys/firmware/efi"; then
+  check "UEFI: shim and GRUB in /EFI/debian, no other EFI directory of ours" \
+    vsudo "test -f /boot/efi/EFI/debian/shimx64.efi && test -f /boot/efi/EFI/debian/grubx64.efi && ! ls -d /boot/efi/EFI/[Gg]ooseberry* >/dev/null 2>&1"
+  check "UEFI: a boot entry points at /EFI/debian/shimx64.efi" \
+    vsudo "efibootmgr -v 2>/dev/null | grep -qi 'EFI.debian.shimx64.efi'"
+fi
+if [ "${SECBOOT:-0}" = 1 ]; then
+  check "booted with Secure Boot on" \
+    vsudo "dmesg | grep -qi 'secure boot enabled'"
+fi
+check "lsb_release names Gooseberry OS" vssh "! command -v lsb_release >/dev/null || lsb_release -ds | grep -q 'Gooseberry OS'"
+vx "fastfetch --pipe >/tmp/fastfetch.txt 2>&1" >/dev/null 2>&1
+if vssh "grep -q 'OS: Gooseberry OS' /tmp/fastfetch.txt"; then pass "fastfetch names Gooseberry OS"
+else fail "fastfetch names Gooseberry OS" "$(vssh "grep -m2 -E 'OS|Host' /tmp/fastfetch.txt" 2>&1 | tr '\n' ' ')"; fi
+check "fastfetch draws the Gooseberry logo" vssh "grep -qF \"'-.......-'\" /tmp/fastfetch.txt"
+check "apt still works with the new os-release" vsudo "apt-get -qq update"
+# the package again for the reinstall (/tmp of the install is gone after the reboot)
+BASE_DEB=$(ls -t "$(dirname "$HERE")"/gooseberry-desktop/dist/gooseberry-base_*_all.deb 2>/dev/null | head -1)
+[ -n "$BASE_DEB" ] && [ -z "${APT_REPO:-}" ] &&
+  scp "${SSH_OPTS[@]/-p/-P}" "$BASE_DEB" "$USER_NAME@127.0.0.1:/var/tmp/gooseberry-base.deb" >/dev/null 2>&1
+vssh 'cat > /tmp/base-roundtrip.sh' <<'EOF2'
+set -e
+deb=/var/tmp/gooseberry-base.deb
+[ -f "$deb" ] || (cd /var/tmp && apt-get download gooseberry-base >/dev/null 2>&1 && mv gooseberry-base_*.deb "$deb")
+trap 'dpkg-query -W -f "${db:Status-Status}" gooseberry-base | grep -qx installed || dpkg -i "$deb" >/dev/null 2>&1' EXIT
+dpkg -r --force-depends gooseberry-base >/dev/null 2>&1
+grep -q '^ID=debian' /etc/os-release
+grep -q Debian /etc/issue
+[ -z "$(dpkg-divert --list gooseberry-base)" ]
+dpkg -i "$deb" >/dev/null 2>&1
+grep -q '^ID=gooseberry' /etc/os-release
+grep -q '^Gooseberry OS' /etc/issue
+EOF2
+check "removing gooseberry-base brings Debian's files back; reinstalling renames again" \
+  vsudo "sh /tmp/base-roundtrip.sh"
+
 # ---------- app grid entries ----------
 # The entries the app grid shows: for each desktop file id the first file
 # in XDG_DATA_DIRS wins (the Gooseberry overrides come first), without
@@ -38,10 +87,10 @@ done
 EOF
 APPS="$(vx 'sh /tmp/apps.sh' 2>/dev/null | sort)"
 echo "$APPS" > "$OUT/app-grid.txt"
-# lxpolkit without OpenGL (gooseberry-settings 0.3.1): GTK would load libGL,
-# Mesa and LLVM into it when the X server offers GLX
-check "lxpolkit runs with GDK_GL=disable and maps no libGL" \
-  vssh 'p=$(pgrep -u $(id -u) -nx lxpolkit) && tr "\0" "\n" < /proc/$p/environ | grep -qx GDK_GL=disable && ! grep -qE "libGL|libLLVM" /proc/$p/maps'
+# the polkit agent without OpenGL (it sets GDK_GL=disable itself): GTK
+# would load libGL, Mesa and LLVM into it when the X server offers GLX
+check "cocon-polkit maps no libGL" \
+  vssh 'p=$(pgrep -u $(id -u) -nx cocon-polkit) && ! grep -qE "libGL|libLLVM" /proc/$p/maps'
 check "XDG_DATA_DIRS starts with /usr/share/gooseberry in the session" \
   vx 'case "$XDG_DATA_DIRS" in /usr/share/gooseberry:*) exit 0;; *) echo "XDG_DATA_DIRS=$XDG_DATA_DIRS"; exit 1;; esac'
 HIDDEN_SHOWN=$(grep -xE 'picom|obconf|vim|zutty|xfce4-terminal-settings|cocon-terminal|cocon-ctrl|cocon-trash|cocon-logout' <<<"${APPS//.desktop/}" | tr '\n' ' ')
@@ -56,8 +105,12 @@ check "icon theme Gooseberry has GNOME's icons (no Cocon drawings)" \
   vssh "grep -q \"GNOME's icons\" /usr/share/icons/Gooseberry/index.theme && ! grep -qiE '#55a845|#f09609' /usr/share/icons/Gooseberry/scalable/apps/cocon-files.svg && test -f /usr/share/icons/Gooseberry/symbolic/apps/cocon-dash-symbolic.svg && grep -qx 'gtk-icon-theme-name=Gooseberry' /etc/xdg/gtk-3.0/settings.ini"
 check "Optional Features uses the GNOME Software icon" \
   vssh "grep -qx Icon=system-software-install /usr/share/applications/gooseberry-features.desktop && test -f /usr/share/icons/Gooseberry/scalable/apps/system-software-install.svg"
-check "app grid shows Xfce Terminal and GNOME Web" \
+check "app grid shows the terminal and GNOME Web" \
   bash -c "grep -qx xfce4-terminal.desktop '$OUT/app-grid.txt' && grep -qx org.gnome.Epiphany.desktop '$OUT/app-grid.txt'"
+check "no Advanced Network Configuration in the app grid" \
+  bash -c "! grep -qx nm-connection-editor.desktop '$OUT/app-grid.txt'"
+check "the terminal is called plain \"Terminal\" (no Xfce in the name)" \
+  vssh "awk '/^\\[/{s=\$0} s==\"[Desktop Entry]\" && /^Name/' /usr/share/gooseberry/applications/xfce4-terminal.desktop | grep -qx Name=Terminal"
 check "no Firefox in the base system" vssh "! dpkg -s firefox-esr 2>/dev/null | grep -q '^Status: install ok installed'"
 # GIO's default handler: what the dock's browser icon and links open
 HTTPS_DEFAULT='gio mime x-scheme-handler/https | sed -n "1s/.*: //p"'
@@ -345,13 +398,14 @@ check "the panel and the dock use the dark variant by default" \
 
 # GNOME's window title bars in mixed mode: light grey, dark title, only
 # a close button (Openbox title layout "LC")
-check "title bars: GNOME's light grey with a close button only" \
-  vssh "grep -qx 'window.active.title.bg.color: #dedad8' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
+check "title bars: GNOME's headerbar grey with a close button only" \
+  vssh "grep -qx 'window.active.title.bg.color: #ebebed' /usr/share/themes/Gooseberry/openbox-3/themerc && grep -q '<titleLayout>LC</titleLayout>' /etc/xdg/gooseberry/openbox/rc.xml"
 # polish of gooseberry-desktop 0.5.3
 check "login screen names the session Gooseberry (Cocon's file diverted)" \
   vssh "grep -qx 'Name=Gooseberry' /usr/share/xsessions/Cocon.desktop && test -f /usr/share/xsessions/Cocon.desktop.cocon && dpkg-divert --list /usr/share/xsessions/Cocon.desktop | grep -q gooseberry-settings"
-check "theme: 1px pane line and thin scrollbars" \
-  vssh "grep -q 'paned > separator' /usr/share/themes/Gooseberry/gtk-3.0/gtk.css && grep -q 'scrollbar:not(.overlay-indicator) slider' /usr/share/themes/Gooseberry/gtk-3.0/gtk.css"
+# GNOME's greys (libadwaita, through adw-gtk3) with the Gooseberry accent
+check "theme: GNOME's greys and the Gooseberry green (GTK 3 and GTK 4)" \
+  vssh "T=/usr/share/themes; for t in Gooseberry Gooseberry-Dark; do grep -qx '@define-color accent_bg_color #2f7432;' \$T/\$t/gtk-3.0/gtk.css && grep -q -- '--accent-bg-color: #2f7432;' \$T/\$t/gtk-4.0/libadwaita-tweaks.css || exit 1; done; grep -qx '@define-color window_bg_color #fafafb;' \$T/Gooseberry/gtk-3.0/gtk.css && grep -qx '@define-color window_bg_color #222226;' \$T/Gooseberry-Dark/gtk-3.0/gtk.css"
 check "top bar clock: 24-hour time whatever the language" vssh "grep -qx '24h=true' /etc/xdg/cocon/panel.conf"
 check "System Monitor symbolic icon for the quick settings" \
   vssh "test -f /usr/share/icons/Gooseberry/symbolic/apps/utilities-system-monitor-symbolic.svg"
@@ -622,6 +676,104 @@ if [ "$(vssh "grep -c 'packages can be updated' /tmp/notify.log")" = 1 ]; then p
 else fail "update-check: the same count is not told twice"; fi
 check "update-check service runs with the real apt count" \
   vx "systemctl --user start gooseberry-update-check.service && [ \"\$(systemctl --user show -p Result --value gooseberry-update-check.service)\" = success ]"
+
+# ---------- updates reach the user ----------
+# The real path, without GOOSEBERRY_UPDATES: apt-daily.timer refreshes the
+# lists (20gooseberry-periodic), the notifier counts the upgrade, "Install
+# Updates" installs it. A local repository serves version 2 of a probe
+# package whose version 1 is installed.
+log "Updates from a repository"
+# apt's own timers (apt-daily, unattended-upgrades) may hold the dpkg lock
+# right now: the probe and keyring steps call dpkg directly, so wait
+# (brackets: the pattern must not match the ssh shell running pgrep; the
+# unattended-upgrade-shutdown helper runs all the time and is not a job)
+wait_for 600 vssh "! pgrep -f '[a]pt.systemd.daily|[b]in/unattended-upgrade( |\$)' >/dev/null" ||
+  log "apt background job still running after 10 minutes"
+check "package lists refreshed daily (APT::Periodic::Update-Package-Lists 1)" \
+  vssh "apt-config dump | grep -qx 'APT::Periodic::Update-Package-Lists \"1\";'"
+check "the Gooseberry key belongs to gooseberry-archive-keyring" \
+  vssh "dpkg -S /usr/share/keyrings/gooseberry-archive-keyring.asc | grep -q '^gooseberry-archive-keyring:'"
+if [ -z "${APT_REPO:-}" ] || [ "${APT_REPO%/}" = https://gooseberryos.github.io/apt ]; then
+  check "the Gooseberry apt source is the packaged one" \
+    vssh "cmp -s /usr/lib/gooseberry/gooseberry.sources /etc/apt/sources.list.d/gooseberry.sources"
+else
+  check "a source pointing at another repository is kept ($APT_REPO)" \
+    vssh "grep -qF '$APT_REPO' /etc/apt/sources.list.d/gooseberry.sources"
+fi
+vssh 'cat > /tmp/probe-repo.sh' <<'EOF2'
+set -e
+P=/var/tmp/gb-probe
+rm -rf $P; mkdir -p $P/repo
+for v in 1 2; do
+  mkdir -p $P/v$v/DEBIAN
+  printf 'Package: gooseberry-update-probe\nVersion: %s\nArchitecture: all\nMaintainer: Gooseberry tests <tests@localhost>\nDescription: update path test\n' $v > $P/v$v/DEBIAN/control
+  dpkg-deb -b $P/v$v $P/probe_$v.deb >/dev/null
+done
+dpkg -i $P/probe_1.deb >/dev/null
+cp $P/probe_2.deb $P/repo/
+cd $P/repo
+{ dpkg-deb -f probe_2.deb; echo "Filename: ./probe_2.deb"; echo "Size: $(stat -c%s probe_2.deb)"
+  echo "SHA256: $(sha256sum probe_2.deb | cut -d' ' -f1)"; echo; } > Packages
+{ echo "Date: $(date -Ru)"; echo "SHA256:"; echo " $(sha256sum Packages | cut -d' ' -f1) $(stat -c%s Packages) Packages"; } > Release
+printf 'Types: deb\nURIs: file:%s/repo\nSuites: ./\nTrusted: yes\n' $P > /etc/apt/sources.list.d/gb-probe.sources
+# as if a day had passed since the last refresh
+rm -f /var/lib/apt/periodic/update-stamp
+EOF2
+if vsudo "sh /tmp/probe-repo.sh" >>"$OUT/run.log" 2>&1; then
+  vsudo "systemctl start apt-daily.service" >>"$OUT/run.log" 2>&1
+  check "apt-daily.service refreshes the lists: the new version is seen" \
+    vssh "apt-cache policy gooseberry-update-probe | grep -q 'Candidate: 2'"
+  vx "rm -rf ~/.local/state/gooseberry"
+  n=$(vssh "LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst '")
+  if [ "${n:-0}" = 1 ]; then want="1 package can be updated"; else want="$n packages can be updated"; fi
+  vx "/usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
+  if wait_for 10 vssh "grep -qF '$want' /tmp/notify.log"; then pass "update-check with the real apt count: \"$want\""
+  else fail "update-check with the real apt count: \"$want\""; fi
+  # Install Updates: sudo without a password for this one run
+  vsudo "echo '$USER_NAME ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-gb-update-test && chmod 440 /etc/sudoers.d/zz-gb-update-test" >/dev/null 2>&1
+  vx "echo | /usr/libexec/gooseberry/install-updates" >"$OUT/install-updates.log" 2>&1
+  vsudo "rm -f /etc/sudoers.d/zz-gb-update-test" >/dev/null 2>&1
+  check "Install Updates reports success" grep -q 'Gooseberry OS is up to date' "$OUT/install-updates.log"
+  check "Install Updates installs the new version" \
+    vssh "dpkg-query -W -f '\${Version}' gooseberry-update-probe | grep -qx 2"
+  check "after Install Updates nothing is left to update" \
+    vssh "[ \"\$(LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst ')\" = 0 ]"
+else fail "probe repository set up (see run.log)"; fi
+vsudo "dpkg -P gooseberry-update-probe; rm -rf /var/tmp/gb-probe /etc/apt/sources.list.d/gb-probe.sources; apt-get -qq update" >>"$OUT/run.log" 2>&1
+
+# gooseberry-archive-keyring and a source written by hand (home page steps,
+# 0.5.x images): taken over without a prompt; one for another repository
+# is kept; removing the package takes the source away with its key.
+KR_DEB=$(ls -t "$(dirname "$HERE")"/gooseberry-desktop/dist/gooseberry-archive-keyring_*_all.deb 2>/dev/null | head -1)
+[ -n "$KR_DEB" ] && [ -z "${APT_REPO:-}" ] &&
+  scp "${SSH_OPTS[@]/-p/-P}" "$KR_DEB" "$USER_NAME@127.0.0.1:/var/tmp/gooseberry-archive-keyring.deb" >/dev/null 2>&1
+vssh 'cat > /tmp/keyring-roundtrip.sh' <<'EOF2'
+set -e
+deb=/var/tmp/gooseberry-archive-keyring.deb
+src=/etc/apt/sources.list.d/gooseberry.sources
+[ -f "$deb" ] || (cd /var/tmp && apt-get download gooseberry-archive-keyring >/dev/null 2>&1 && mv gooseberry-archive-keyring_*.deb "$deb")
+# put the package and its source back however the script ends
+restore() {
+  dpkg-query -W -f '${db:Status-Status}' gooseberry-archive-keyring 2>/dev/null | grep -qx installed ||
+    dpkg -i "$deb" >/dev/null 2>&1
+  cp /usr/lib/gooseberry/gooseberry.sources $src
+}
+trap restore EXIT
+dpkg -r --force-depends gooseberry-archive-keyring >/dev/null 2>&1
+[ ! -e $src ] || { echo "source left behind"; exit 1; }
+# the home page steps
+printf '%s\n' 'Types: deb' 'URIs: https://gooseberryos.github.io/apt' 'Suites: trixie' 'Components: main' \
+  'Signed-By: /usr/share/keyrings/gooseberry-archive-keyring.asc' > $src
+dpkg -i "$deb" </dev/null >/dev/null 2>&1
+cmp -s /usr/lib/gooseberry/gooseberry.sources $src || { echo "hand-written source not taken over"; exit 1; }
+# a mirror
+sed -i 's#https://gooseberryos.github.io/apt#https://mirror.example/gooseberry#' $src
+dpkg -i "$deb" </dev/null >/dev/null 2>&1
+grep -q mirror.example $src || { echo "mirror source replaced"; exit 1; }
+EOF2
+check "gooseberry-archive-keyring: source removed with the key, hand-written one taken over, mirror kept" \
+  vsudo "sh /tmp/keyring-roundtrip.sh"
+check "apt update clean after the keyring checks" vsudo "! apt-get update 2>&1 | grep -qE '^(W|E):'"
 vx "pkill -u $USER_NAME -x dbus-monitor" >/dev/null 2>&1
 
 # ---------- Wi-Fi (cocon patch 0022, NetworkManager) ----------
@@ -796,6 +948,48 @@ sleep 3; shot 22b-welcome-look
 check "Welcome draws the look previews without errors" vssh "! grep -qE 'Traceback|TypeError|Error:' /tmp/welcome.err"
 vx "pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
 
+# ---------- Welcome: profiles (what the computer is for) ----------
+log "Welcome profiles"
+check "the features helper refuses a profile group" \
+  vsudo "/usr/libexec/gooseberry/features install profile:developer | grep -q '^error unknown feature'"
+check "the features helper refuses a list with one unknown feature" \
+  vsudo "/usr/libexec/gooseberry/features install git 'bash;id' | grep -q '^error unknown feature'"
+vx "rm -f ~/.config/gooseberry/profiles; pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'; (gooseberry-welcome >/tmp/welcome.err 2>&1 &)" >/dev/null 2>&1
+wait_for 15 vx "xdotool search --onlyvisible --classname gooseberry-welcome" >/dev/null 2>&1; sleep 2
+# hello -> look -> profiles
+vx "xdotool search --onlyvisible --classname gooseberry-welcome windowactivate; sleep 0.5; xdotool key Return; sleep 1; xdotool key Return" >/dev/null 2>&1
+sleep 2; shot 23p1-profiles
+vx "pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+# as after a click on Developer: the choice is saved, the features page marks its apps
+vssh "mkdir -p ~/.config/gooseberry && echo developer > ~/.config/gooseberry/profiles"
+vx "(gooseberry-welcome --features >>/tmp/welcome.err 2>&1 &)" >/dev/null 2>&1
+wait_for 15 vx "xdotool search --onlyvisible --classname gooseberry-welcome" >/dev/null 2>&1; sleep 2
+shot 23p3-features-picked
+check "Welcome profiles and grouped features run without errors" vssh "! grep -qE 'Traceback|TypeError|Error:' /tmp/welcome.err"
+vx "pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+# the Developer picks through the helper in one run (as "Install 4" does)
+if [ "${SLOW_FEATURES:-1}" = 1 ]; then
+  check "Developer features install in one helper run" \
+    vsudo "/usr/libexec/gooseberry/features install git devtools vscode containers > /tmp/dev.log 2>&1; tail -1 /tmp/dev.log | grep -qx done"
+  check "git, gcc, VS Code and podman work" vssh "git --version && gcc --version && code --version && podman --version" 
+  check "VS Code comes from the Gooseberry source only (no second Microsoft source)" \
+    vssh "test -f /etc/apt/sources.list.d/gooseberry-vscode.sources && ! ls /etc/apt/sources.list.d/ | grep -qE '^vscode\\.(list|sources)$'"
+  check "apt update clean after VS Code (no conflicting Signed-By)" vsudo "apt-get update 2>&1 | grep -qE '^(E|W):' && exit 1 || exit 0"
+  check "removing VS Code removes its apt source" \
+    vsudo "/usr/libexec/gooseberry/features remove vscode | tail -1 | grep -qx done && ! test -e /etc/apt/sources.list.d/gooseberry-vscode.sources"
+  vsudo "/usr/libexec/gooseberry/features remove git devtools containers" >/dev/null 2>&1
+fi
+if [ "${GAMER:-0}" = 1 ]; then
+  check "Gamer features install (contrib, i386, Steam installer)" \
+    vsudo "/usr/libexec/gooseberry/features install steam gaming > /tmp/gamer.log 2>&1; tail -1 /tmp/gamer.log | grep -qx done"
+  check "i386 added and Steam installer present" vssh "dpkg --print-foreign-architectures | grep -qx i386 && dpkg -s steam-installer | grep -q 'install ok installed'"
+  check "contrib added for Debian's archives only (not the Gooseberry repository)" \
+    vssh "test -f /etc/apt/sources.list.d/gooseberry-contrib.sources && ! grep -q gooseberryos /etc/apt/sources.list.d/gooseberry-contrib.sources"
+  check "apt update clean after the Gamer features" vsudo "! apt-get update 2>&1 | grep -qE '^(W|E):'"
+  vssh "tail -5 /tmp/gamer.log" >>"$OUT/run.log" 2>&1
+  vsudo "/usr/libexec/gooseberry/features remove steam gaming" >/dev/null 2>&1
+fi
+
 # ---------- optional features (gooseberry-welcome) ----------
 log "Optional features"
 check "Firefox installs through the features helper" \
@@ -807,7 +1001,7 @@ check "GNOME Web is the default browser again" vx "[ \"\$($HTTPS_DEFAULT)\" = or
 check "the features helper refuses an unknown feature" \
   vsudo "/usr/libexec/gooseberry/features install 'bash;id' | grep -q '^error unknown feature'"
 # as a user does it: Optional Features, a switch, the password in the
-# polkit dialog (lxpolkit)
+# polkit card (cocon-polkit)
 vx "gooseberry-welcome --features >/dev/null 2>&1 &" >/dev/null 2>&1
 wait_for 15 vx "xdotool search --onlyvisible --classname gooseberry-welcome" >/dev/null 2>&1; sleep 2
 shot 23a-optional-features
@@ -818,9 +1012,9 @@ vx "rm -f /tmp/feat.pid /tmp/feat.go; setsid sh -c 'echo \$\$ > /tmp/feat.pid; w
 wait_for 10 vssh "test -s /tmp/feat.pid" >/dev/null 2>&1
 vsudo "cat /tmp/feat.pid > /sys/fs/cgroup\$(grep -o '/user.slice/.*' /proc/\$(pgrep -u $USER_NAME -x cocon-session | head -1)/cgroup)/cgroup.procs" >>"$OUT/run.log" 2>&1
 vssh "touch /tmp/feat.go"
-if wait_for 15 vx "xdotool search --onlyvisible --classname lxpolkit"; then
+if wait_for 15 vx "xdotool search --onlyvisible --classname cocon-polkit"; then
   sleep 1; shot 23b-polkit-dialog
-  vx "xdotool search --onlyvisible --classname lxpolkit windowactivate --sync; xdotool type --delay 40 '$USER_PASS'; xdotool key Return" >/dev/null 2>&1
+  vx "xdotool type --delay 40 '$USER_PASS'; xdotool key Return" >/dev/null 2>&1
 fi
 if wait_for 120 vssh "tail -1 /tmp/feat.log | grep -qx done && dpkg -s earlyoom 2>/dev/null | grep -q '^Status: install ok installed'"; then
   pass "a feature installs as the user, after the password (pkexec, polkit)"

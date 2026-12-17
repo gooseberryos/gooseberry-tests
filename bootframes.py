@@ -27,6 +27,10 @@ splash. Xorg keeps the splash image only with glamor (GPU acceleration);
 without it (VM display adapters) the screen is black until the greeter
 draws, so the VM test allows one frame (half a second) then.
 
+The logo breathes (its opacity eases between 100 % and 35 %): with at
+least 4 splash frames, the brightest logo must be 1.3 times as bright as
+the dimmest one, else the splash is reported as static (exit 2).
+
 Prints one line per finding and "first=N last=N next=N" for the frames
 to keep; exit status 0 = good, 1 = splash missing, 2 = glitch.
 """
@@ -36,6 +40,7 @@ import sys
 from PIL import Image
 
 W, H = 320, 200
+BRIGHT = {}
 
 
 def classify(path):
@@ -49,13 +54,17 @@ def classify(path):
                 dark += 1
     dark_ratio = dark / ((W // 2) * (H // 2))
 
-    # the logo: greenish pixels around (0.5, 0.45)
+    # the logo: greenish pixels around (0.5, 0.45); at its dimmest (35 %
+    # opacity) the green is about 60. Also its brightness (sum of green).
     green = 0
+    glow = 0
     for y in range(int(H * 0.33), int(H * 0.55)):
         for x in range(int(W * 0.42), int(W * 0.58)):
             r, g, b = px[x, y]
-            if g > 70 and g > r + 15 and g > b + 15:
+            if g > 40 and g > r + 12 and g > b + 12:
                 green += 1
+                glow += g
+    BRIGHT[path] = glow
     # the progress bar row at 0.56: track #33393f and fill #d6dce1, both grey
     bar = 0
     y0 = int(H * 0.56)
@@ -118,6 +127,14 @@ def main():
     after = kinds[nxt] if nxt != last else 'none'
     print(f'first={first} last={last} next={nxt}')
     print(f'{len(splash)} splash frames; frame after the splash: {after}')
+    logo = [BRIGHT.get(os.path.join(d, frames[i]), 0) for i in range(first, last + 1)
+            if kinds[i] in ('splash', 'logo')]
+    if len(logo) >= 4 and min(logo) > 0:
+        ratio = max(logo) / min(logo)
+        print(f'logo brightness max/min {ratio:.2f} over {len(logo)} frames')
+        if ratio < 1.3:
+            print('the logo does not breathe (static splash)')
+            return 2
     if bad:
         print('not splash between splash frames: ' + ', '.join(f'{frames[i]} ({kinds[i]})' for i in bad))
         return 2

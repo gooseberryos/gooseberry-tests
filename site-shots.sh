@@ -12,10 +12,13 @@
 #   browser        mixed mode: GNOME Web on the Gooseberry OS home page,
 #                  Files in Pictures beside it
 #   welcome        the Welcome tour (look page: modes and accent colours)
+#   profiles       the Welcome tour: "What will you use it for?"
 #   features       Optional Features (Welcome)
 #   quick          dark mode: the quick settings of the top bar
 #   apps           the app grid over the desktop
 #   locked         the lock screen
+# SITE_URL is the page the browser scene opens (default the live site;
+# http://10.0.2.2:PORT/ reaches a server on the host, for a new design).
 # The pictures are drawn by site-pictures.py. Everything shown is the real
 # session: no editing.
 # The greeter keeps the size it started with, so the 1280x800 greeter
@@ -27,6 +30,7 @@ WORK="${WORK:-/var/tmp/gooseberry-vm}"
 OUTDIR="${1:-$WORK/site-shots-$(date +%Y%m%d-%H%M%S)}"
 ENVF="$WORK/site-shots.env"
 W=1920 H=1080
+SITE_URL="${SITE_URL:-https://gooseberryos.github.io/}"
 mkdir -p "$OUTDIR"
 log() { echo "[$(date +%T)] $*"; }
 
@@ -153,7 +157,7 @@ close_all "$VIEW"
 
 # ---------- browser (mixed mode): GNOME Web and Files ----------
 theme mixed
-WEB=$(open_win "epiphany-browser https://gooseberryos.github.io/")
+WEB=$(open_win "epiphany-browser $SITE_URL")
 place "$WEB" 1240 860 120 90
 # the page title shows once it has loaded; then its pictures
 for _ in $(seq 30); do
@@ -174,6 +178,10 @@ vx "xdotool windowactivate $WEL; sleep 0.5; xdotool key Return" >/dev/null 2>&1
 sleep 2
 pointer_away
 shot welcome
+vx "xdotool windowactivate $WEL; sleep 0.5; xdotool key Return" >/dev/null 2>&1
+sleep 2
+pointer_away
+shot profiles
 close_all "$WEL"
 WEL=$(open_win "gooseberry-welcome --features")
 sleep 2

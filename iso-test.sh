@@ -13,6 +13,9 @@
 #   (default: the newest ../gooseberry-live/dist/*.iso)
 #
 # Environment: WORK, MEM=3072, CPUS=2, UEFI=1 (OVMF instead of BIOS),
+#   SECBOOT=1 (UEFI with Secure Boot on and Microsoft's keys enrolled),
+#   CRYPT=1 (tick "Encrypt system" in the installer; the installed
+#   system's boot then asks for the passphrase),
 #   GUI=1 (watch the VM), KEEP=1, SHOW=0 (no browser at the end),
 #   STAGE=installed (only step 3, on the disk of the last full run),
 #   PUBLISH=0 (do not write the website test results page; SITE=dir of the site)
@@ -24,6 +27,8 @@ ISO="${1:-$(ls -t "$(dirname "$HERE")"/gooseberry-live/dist/*.iso 2>/dev/null | 
 WORK="${WORK:-/var/tmp/gooseberry-vm}"
 MEM="${MEM:-3072}"; CPUS="${CPUS:-2}"
 USER_NAME=gooseberry; USER_PASS=TourBerry26; LIVE_USER=gooseberry
+LUKS_PASS=BerryVault26
+[ "${SECBOOT:-0}" = 1 ] && UEFI=1
 STAMP="$(date +%Y%m%d-%H%M%S)"
 RUN="$WORK/isorun-$STAMP"; OUT="$WORK/iso-results-$STAMP"
 mkdir -p "$RUN/www" "$OUT"
@@ -91,7 +96,7 @@ finish() {
 # the saved disk stays as it is); their results count here too
 installed_checks() {
   log "Checking the installed system (run.sh --desktop on $WORK/installed)"
-  INSTALLED="$WORK/installed" SHOW=0 UEFI="${UEFI:-0}" GUI_RES=1280x800 FULLSCREEN=0 "$HERE/run.sh" --desktop > "$OUT/installed-run.out" 2>&1
+  INSTALLED="$WORK/installed" SHOW=0 UEFI="${UEFI:-0}" SECBOOT="${SECBOOT:-0}" GUI_RES=1280x800 FULLSCREEN=0 "$HERE/run.sh" --desktop > "$OUT/installed-run.out" 2>&1
   local res dir
   res=$(sed -n 's/^Passed: \([0-9]*\) *Failed: \([0-9]*\).*/\1 \2/p' "$OUT/installed-run.out" | tail -1)
   dir=$(sed -n 's/^Results: //p' "$OUT/installed-run.out" | tail -1)
@@ -106,7 +111,8 @@ installed_checks() {
 ISO_ID=$(cut -d' ' -f1 "$ISO.sha256" 2>/dev/null || stat -c %s-%Y "$ISO")
 echo "Gooseberry OS ISO test $STAMP" > "$REPORT"
 echo "ISO: $(basename "$ISO") ($(du -h "$ISO" | cut -f1))" >> "$REPORT"
-FW=BIOS; [ "${UEFI:-0}" = 1 ] && FW=UEFI
+FW=BIOS; [ "${UEFI:-0}" = 1 ] && FW=UEFI; [ "${SECBOOT:-0}" = 1 ] && FW="UEFI, Secure Boot"
+[ "${CRYPT:-0}" = 1 ] && FW="$FW, encrypted install"
 echo "VM: $MEM MiB, $CPUS CPUs, $FW" >> "$REPORT"; echo >> "$REPORT"
 size=$(stat -c %s "$ISO")
 if [ "$size" -lt $((2200 * 1024 * 1024)) ]; then pass "ISO size under 2.2 GB" "$((size / 1048576)) MiB"
@@ -136,7 +142,13 @@ PROXY_PID=$!
 
 qemu-img create -q -f qcow2 "$RUN/disk.qcow2" 24G
 FW_OPT=()
-if [ "${UEFI:-0}" = 1 ]; then
+if [ "${SECBOOT:-0}" = 1 ]; then
+  # Secure Boot: the SMM build of OVMF with Microsoft's keys, as on a PC
+  cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$RUN/ovmf-vars.fd" || { echo "OVMF missing"; exit 2; }
+  FW_OPT=(-machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on
+          -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+          -drive if=pflash,format=raw,file="$RUN/ovmf-vars.fd")
+elif [ "${UEFI:-0}" = 1 ]; then
   cp /usr/share/OVMF/OVMF_VARS_4M.fd "$RUN/ovmf-vars.fd" || { echo "OVMF missing"; exit 2; }
   FW_OPT=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
           -drive if=pflash,format=raw,file="$RUN/ovmf-vars.fd")
@@ -224,6 +236,10 @@ check "installer: this release's version, Gooseberry stylesheet, hostname from t
 check "no build-time apt proxy left in the image" vssh "! grep -rqis 'proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/"
 check "no floppy driver in the image" vssh '! ls /usr/lib/modules/*/kernel/drivers/block/floppy.ko* 2>/dev/null | grep -q .'
 check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"
+if [ "${SECBOOT:-0}" = 1 ]; then
+  check "live system booted with Secure Boot on" \
+    vssh "sudo dmesg | grep -qi 'secure boot enabled'"
+fi
 check "PipeWire sound in the live session" vx "pactl info | grep -q 'on PipeWire'"
 check "NetworkManager is online" vssh "nmcli -t -f STATE general | grep -qx connected"
 USED=$(vssh "awk '/^MemTotal:/{t=\$2} /^MemAvailable:/{a=\$2} END{print int((t-a)/1024)}' /proc/meminfo")
@@ -266,6 +282,29 @@ calkey() { vx "$CALWIN windowactivate; sleep 0.5; xdotool key --clearmodifiers $
 calkey alt+n; shot 11-cal-location
 calkey alt+n; shot 12-cal-keyboard
 calkey alt+n 5; shot 13-cal-partition
+if [ "${CRYPT:-0}" = 1 ]; then
+  # "Encrypt system" (Alt+R), then the passphrase twice in the fields
+  # that appear beside it
+  # A click on the box (keys tick it on the BIOS page only); the row is
+  # lower on the UEFI page (no boot loader location row), so both places
+  # are tried until the passphrase fields (white boxes) show
+  fields() { python3 - "$OUT/13a-cal-encrypt-box.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB')
+rows = sum(1 for y in range(470, 600)
+           if sum(1 for x in range(470, 680) if im.getpixel((x, y)) == (255, 255, 255)) > 180)
+sys.exit(0 if rows >= 12 else 1)
+PY
+  }
+  for yy in 512 550; do
+    vx "$CALWIN windowactivate; sleep 0.5; xdotool mousemove 338 $yy click 1" >/dev/null 2>&1; sleep 2
+    qmp screendump "$OUT/13a-cal-encrypt-box.png" >/dev/null 2>&1
+    fields && break
+  done
+  vx "$CALWIN windowactivate; sleep 0.5; xdotool key Tab sleep 0.3 type --delay 40 '$LUKS_PASS'; xdotool key Tab sleep 0.3 type --delay 40 '$LUKS_PASS'" >/dev/null 2>&1; sleep 2
+  shot 13b-cal-encrypt
+fi
 calkey alt+n 3; shot 14-cal-users
 # users page: full name, login and computer name come preset; the focus
 # starts in the full name field: three Tabs reach the first password field
@@ -309,9 +348,29 @@ fi
 vssh "sudo cat /root/.cache/calamares/session.log 2>/dev/null || cat /tmp/calamares.log" > "$OUT/calamares.log" 2>&1
 if [ "$INSTALL_OK" != 1 ]; then cleanup; finish; exit; fi
 sleep 20
-check "the installed disk holds a root file system" vssh "sudo lsblk -no FSTYPE /dev/vda | grep -q ext4"
+CRYPT_OK=0
+if [ "${CRYPT:-0}" = 1 ]; then
+  if vssh "sudo lsblk -no FSTYPE /dev/vda | grep -q crypto_LUKS"; then CRYPT_OK=1; pass "the installed root file system is encrypted (LUKS)"
+  else fail "the installed root file system is encrypted (LUKS)"; shot 19b-not-encrypted; fi
+fi
+if [ "$CRYPT_OK" = 1 ]; then
+  # Calamares leaves its mapping open: use it, else open the volume
+  ROOTDEV=$(vssh "lsblk -lnpo NAME,TYPE /dev/vda | awk '\$2==\"crypt\"{print \$1; exit}'")
+  OPENED=0
+  if [ -z "$ROOTDEV" ]; then
+    vssh "printf %s '$LUKS_PASS' | sudo cryptsetup open --key-file=- \$(lsblk -lnpo NAME,FSTYPE /dev/vda | awk '\$2==\"crypto_LUKS\"{print \$1; exit}') gbtest" >>"$OUT/run.log" 2>&1
+    ROOTDEV=/dev/mapper/gbtest; OPENED=1
+  fi
+  log "encrypted root: $ROOTDEV"
+  check "the encrypted disk holds an ext4 root file system" vssh "sudo lsblk -no FSTYPE $ROOTDEV | grep -q ext4"
+  check "installed: the initramfs unlocks the root with a key file (one passphrase at boot)" \
+    vssh "sudo mount $ROOTDEV /mnt 2>/dev/null; f=\$(ls /mnt/boot/initrd.img-* | head -1); sudo lsinitramfs \$f | grep -q 'crypto_keyfile.bin'; r=\$?; sudo umount /mnt; exit \$r"
+else
+  check "the installed disk holds a root file system" vssh "sudo lsblk -no FSTYPE /dev/vda | grep -q ext4"
+  ROOTDEV="\$(lsblk -lnpo NAME,FSTYPE /dev/vda | awk '\$2==\"ext4\"{print \$1; exit}')"
+fi
 # the new system, looked at from the live one
-vssh "sudo mkdir -p /mnt/t && sudo mount \$(lsblk -lnpo NAME,FSTYPE /dev/vda | awk '\$2==\"ext4\"{print \$1; exit}') /mnt/t" >>"$OUT/run.log" 2>&1
+vssh "sudo mkdir -p /mnt/t && sudo mount $ROOTDEV /mnt/t" >>"$OUT/run.log" 2>&1
 check "installed: no automatic login left from the live system" vssh "grep -qx 'autologin-user=' /mnt/t/etc/cocon/dm.conf"
 check "installed: user $USER_NAME in sudo and netdev" vssh "grep -q '^sudo:.*$USER_NAME' /mnt/t/etc/group && grep -q '^netdev:.*$USER_NAME' /mnt/t/etc/group"
 check "installed: live-boot and Calamares removed" vssh "! ls /mnt/t/usr/bin/calamares /mnt/t/usr/lib/live/boot >/dev/null 2>&1"
@@ -350,6 +409,7 @@ if vssh "curl -fsS http://10.0.2.2:$HTTP_PORT/inject | sudo sh" >"$OUT/inject.lo
   pass "test access added to the installed system"
 else fail "test access added to the installed system" "see inject.log"; fi
 vssh "sudo umount /mnt/t; sync" >/dev/null 2>&1
+[ "${OPENED:-0}" = 1 ] && vssh "sudo cryptsetup close gbtest" >/dev/null 2>&1
 vssh "sudo systemctl poweroff" >/dev/null 2>&1
 wait_for 60 eval '! kill -0 $QEMU_PID'
 cleanup; sleep 2
@@ -361,5 +421,7 @@ mv "$RUN/disk.qcow2" "$INST/disk.qcow2"
 cp "$KEY" "$INST/id_ed25519"
 [ -f "$RUN/ovmf-vars.fd" ] && cp "$RUN/ovmf-vars.fd" "$INST/ovmf-vars.fd"
 printf 'USER_NAME=%s\nUSER_PASS=%s\nISO=%s\nISO_ID=%s\n' "$USER_NAME" "$USER_PASS" "$(basename "$ISO")" "$ISO_ID" > "$INST/env"
+[ "${CRYPT_OK:-0}" = 1 ] && echo "LUKS_PASS=$LUKS_PASS" >> "$INST/env"
+[ "${SECBOOT:-0}" = 1 ] && echo "SECBOOT=1" >> "$INST/env"
 installed_checks
 finish

@@ -33,6 +33,7 @@
 #                            would, instead of the local .debs; for example
 #                            https://gooseberryos.github.io/apt
 #   APT_KEY=URL              its signing key (default URL/gooseberry-archive-keyring.asc)
+#   SECBOOT=1                UEFI with Secure Boot (Microsoft keys), as on a PC
 #   INSTALLED=DIR            test a system installed from the ISO instead
 #                            (implies --desktop): DIR holds disk.qcow2, the
 #                            ssh key and env, as iso-test.sh leaves them in
@@ -68,7 +69,7 @@ GB_DEBS=()
 if [ "$DESKTOP" = 1 ]; then
   GB_DIST="$(dirname "$HERE")/gooseberry-desktop/dist"
   GB_VER="$(ls -t "$GB_DIST"/gooseberry-settings_*_all.deb 2>/dev/null | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
-  for p in gooseberry-desktop gooseberry-settings gooseberry-theme gooseberry-boot gooseberry-welcome; do
+  for p in gooseberry-desktop gooseberry-base gooseberry-archive-keyring gooseberry-settings gooseberry-theme gooseberry-boot gooseberry-welcome; do
     GB_DEBS+=("$GB_DIST/${p}_${GB_VER}_all.deb")
   done
 fi
@@ -85,6 +86,8 @@ fi
 if [ -n "$INSTALLED" ]; then
   USER_NAME="$(sed -n 's/^USER_NAME=//p' "$INSTALLED/env")"
   USER_PASS="$(sed -n 's/^USER_PASS=//p' "$INSTALLED/env")"
+  LUKS_PASS="$(sed -n 's/^LUKS_PASS=//p' "$INSTALLED/env")"
+  grep -qx SECBOOT=1 "$INSTALLED/env" && SECBOOT=1
 else
   [ -n "${APT_REPO:-}" ] || [ -f "$DEB" ] || { echo "No .deb found (give its path)"; exit 2; }
   for f in "${GB_DEBS[@]}"; do [ -f "$f" ] || { echo "Missing: $f (run ../gooseberry-desktop/build.sh)"; exit 2; }; done
@@ -270,10 +273,15 @@ if [ "${GUI:-0}" = 1 ]; then
   fi
 fi
 FW_OPT=()
+[ "${SECBOOT:-0}" = 1 ] && UEFI=1
 if [ "${UEFI:-0}" = 1 ]; then
+  VARS=/usr/share/OVMF/OVMF_VARS_4M.fd; CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+  # Secure Boot: the SMM build of OVMF with Microsoft's keys enrolled
+  [ "${SECBOOT:-0}" = 1 ] && { VARS=/usr/share/OVMF/OVMF_VARS_4M.ms.fd; CODE=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+    FW_OPT=(-machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on); }
   if [ -n "$INSTALLED" ] && [ -f "$INSTALLED/ovmf-vars.fd" ]; then cp "$INSTALLED/ovmf-vars.fd" "$RUN/ovmf-vars.fd"
-  else cp /usr/share/OVMF/OVMF_VARS_4M.fd "$RUN/ovmf-vars.fd" || die "OVMF not found (package ovmf)"; fi
-  FW_OPT=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+  else cp "$VARS" "$RUN/ovmf-vars.fd" || die "OVMF not found (package ovmf)"; fi
+  FW_OPT+=(-drive if=pflash,format=raw,readonly=on,file="$CODE"
           -drive if=pflash,format=raw,file="$RUN/ovmf-vars.fd")
 fi
 qemu-system-x86_64 -name cocon-test -enable-kvm -cpu host -m "$MEM" -smp "$CPUS" \
@@ -297,6 +305,19 @@ if [ -n "$INSTALLED" ]; then
       n=$((n+1)); qmp screendump "$FRAMES/frame-$(printf %04d $n).png" >/dev/null 2>&1
       sleep 0.5; done ) &
   FRAMES_PID=$!
+  if [ -n "${LUKS_PASS:-}" ]; then
+    # encrypted install: GRUB asks for the passphrase before its menu
+    # (the root holds /boot); the initramfs then unlocks with a key file.
+    # A second prompt (the splash's) is answered too, and reported.
+    sleep 25; shot 00-luks-prompt
+    qmp type "$LUKS_PASS\n" >/dev/null 2>&1
+    if ! wait_for 150 vssh true; then
+      shot 00-luks-second-prompt
+      log "no ssh 150 s after the passphrase: typing it again (second prompt)"
+      qmp type "$LUKS_PASS\n" >/dev/null 2>&1
+      echo "NOTE  encrypted boot asked for the passphrase twice" >> "$REPORT"
+    fi
+  fi
   wait_for 300 vssh true || die "no ssh after 5 min (see $OUT/serial.log)"
   setup_proxy || die "could not set up the apt proxy"
   scp "${SSH_OPTS[@]/-p/-P}" "$HERE/vtouchpad.py" "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || die "scp failed"
@@ -521,7 +542,7 @@ for want in Type=x11 Class=user State=active Service=cocon-dm Seat=seat0 VTNr=$X
 done
 check "runtime dir /run/user/UID" vssh 'test -d /run/user/$(id -u) -a -O /run/user/$(id -u)'
 
-for p in cocon-session cocon-panel cocon-dock cocon-files lxpolkit; do
+for p in cocon-session cocon-panel cocon-dock cocon-files cocon-polkit; do
   if wait_for 40 vssh "pgrep -u $USER_NAME -x $p"; then pass "$p running"; else fail "$p running"; fi
 done
 sleep 6
@@ -536,7 +557,7 @@ if [ "$DESKTOP" = 1 ]; then
     pass "Welcome opens at the first login"
     sleep 2; shot 03w1-welcome
     # Enter presses the focused Next button (Get Started, Next, Start Using)
-    for pg in 2-look 3-features 4-tips; do
+    for pg in 2-look 3-profiles 4-features 5-tips; do
       vx "xdotool search --onlyvisible --classname gooseberry-welcome windowactivate; sleep 0.5; xdotool key Return" >/dev/null 2>&1
       sleep 2; shot 03w$pg
     done
@@ -688,12 +709,28 @@ check "cocon-prefs --apply runs" vx "timeout 20 cocon-prefs --apply"
 
 # pkexec from the ssh login would ask the agent of the ssh session (none):
 # start it outside, in a user scope, so polkit uses the graphical session
-log "pkexec password dialog (lxpolkit)"
+log "pkexec password card (cocon-polkit)"
+check "one polkit agent in the session (no lxpolkit next to cocon-polkit)" \
+  vssh "! pgrep -u $USER_NAME -x lxpolkit"
+card_up() { vx "xdotool search --onlyvisible --classname cocon-polkit" >/dev/null 2>&1; }
+card_waits() { card_up && ! vssh "test -e /tmp/pkexec.rc"; }
+card_gone() { ! card_up; }
 vx 'rm -f /tmp/pkexec.rc; (systemd-run --user --scope --quiet sh -c "pkexec /bin/true; echo \$? > /tmp/pkexec.rc") >/dev/null 2>&1 &'
 sleep 5; shot 07-polkit-dialog
+check "the polkit card is up (cocon-polkit window)" card_up
+# a wrong password: said on the card, asked again
+qmp type "not-the-password\\n"; sleep 5; shot 07b-polkit-wrong-password
+check "a wrong password keeps the card up, pkexec still waits" card_waits
 qmp type "$USER_PASS\\n"
-if wait_for 20 vssh "grep -qx 0 /tmp/pkexec.rc"; then pass "pkexec asks and authorizes through lxpolkit"
-else fail "pkexec asks and authorizes through lxpolkit" "rc=$(vssh 'cat /tmp/pkexec.rc' 2>/dev/null)"; fi
+if wait_for 20 vssh "grep -qx 0 /tmp/pkexec.rc"; then pass "pkexec asks and authorizes through cocon-polkit"
+else fail "pkexec asks and authorizes through cocon-polkit" "rc=$(vssh 'cat /tmp/pkexec.rc' 2>/dev/null)"; fi
+check "the card is gone after the password" card_gone
+# Escape: pkexec is refused (126: not authorized / dismissed)
+vx 'rm -f /tmp/pkexec.rc; (systemd-run --user --scope --quiet sh -c "pkexec /bin/true; echo \$? > /tmp/pkexec.rc") >/dev/null 2>&1 &'
+wait_for 15 vx "xdotool search --onlyvisible --classname cocon-polkit"; sleep 1
+qmp key esc
+if wait_for 15 vssh "grep -qx 126 /tmp/pkexec.rc"; then pass "Escape on the polkit card refuses (pkexec 126)"
+else fail "Escape on the polkit card refuses (pkexec 126)" "rc=$(vssh 'cat /tmp/pkexec.rc' 2>/dev/null)"; fi
 
 log "cocon-su through sudo"
 vx "rm -f /tmp/su.out; (cocon-su id -u > /tmp/su.out 2>&1; echo rc=\$? >> /tmp/su.out) >/dev/null 2>&1 &"
