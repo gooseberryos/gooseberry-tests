@@ -6,7 +6,8 @@
 #   ./site-shots.sh [OUTDIR]     default $WORK/site-shots-<date>
 #
 # Scenes (all at 1920x1080):
-#   desktop        mixed mode (the default): Files in Pictures, Image Viewer
+#   desktop        mixed mode (the default): Files in Pictures, Terminal
+#                  with fastfetch (Gooseberry logo), Image Viewer
 #   desktop-light  light mode: Text Editor with a note, Files in Documents
 #   desktop-dark   dark mode: Terminal with fastfetch, Image Viewer
 #   browser        mixed mode: GNOME Web on the Gooseberry OS home page,
@@ -110,14 +111,25 @@ close_all() { for w in "$@"; do vx "xdotool windowclose $w" >/dev/null 2>&1; don
 pointer_away() { vx "xdotool mousemove 1918 1078" >/dev/null 2>&1; sleep 2; }
 theme() { vx "cocon-ctrl --theme $1" >/dev/null 2>&1; sleep 8; }
 
-# ---------- desktop: mixed mode, Files in Pictures and Image Viewer ----------
+# fastfetch's fields for the terminal scenes (the dark one hides the logo)
+FF_FIELDS='title:separator:os:kernel:de:wm:theme:icons:font:terminal:memory:disk:break:colors'
+
+# ---------- desktop: mixed mode, Files, Terminal with fastfetch, Image Viewer ----------
 FILES=$(open_win "cocon-files \$HOME/Pictures")
-place "$FILES" 980 520 150 120
+place "$FILES" 900 500 130 110
 VIEW=$(open_win "cocon-image \$HOME/Pictures/meadow.jpg")
-place "$VIEW" 900 600 900 380
+place "$VIEW" 820 540 420 500
+TERM_ID=$(open_win "x-terminal-emulator")
+place "$TERM_ID" 900 470 960 80
+sleep 1
+if vssh "command -v fastfetch" >/dev/null 2>&1; then
+  vx "xdotool type --delay 30 'clear; fastfetch -s $FF_FIELDS'; xdotool key Return"
+else
+  vx "xdotool type --delay 30 'free -h'; xdotool key Return"
+fi
 pointer_away
 shot desktop
-close_all "$FILES" "$VIEW"
+close_all "$FILES" "$VIEW" "$TERM_ID"
 
 # ---------- light mode: Text Editor and Files ----------
 theme light
@@ -137,7 +149,7 @@ TERM_ID=$(open_win "x-terminal-emulator")
 place "$TERM_ID" 860 540 960 470
 sleep 1
 if vssh "command -v fastfetch" >/dev/null 2>&1; then
-  vx "xdotool type --delay 30 'clear; fastfetch --logo none -s title:separator:os:kernel:de:wm:theme:icons:font:terminal:memory:disk:break:colors'; xdotool key Return"
+  vx "xdotool type --delay 30 'clear; fastfetch --logo none -s $FF_FIELDS'; xdotool key Return"
 else
   vx "xdotool type --delay 30 'free -h'; xdotool key Return"
 fi

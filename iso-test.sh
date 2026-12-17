@@ -14,6 +14,9 @@
 #
 # Environment: WORK, MEM=3072, CPUS=2, UEFI=1 (OVMF instead of BIOS),
 #   SECBOOT=1 (UEFI with Secure Boot on and Microsoft's keys enrolled),
+#   DUALBOOT=1 (UEFI; the disk first gets a Windows-like layout: ESP with
+#   EFI/Microsoft/Boot/bootmgfw.efi, MSR, NTFS; Calamares installs
+#   alongside; Windows' files and boot entry must survive),
 #   CRYPT=1 (tick "Encrypt system" in the installer; the installed
 #   system's boot then asks for the passphrase),
 #   GUI=1 (watch the VM), KEEP=1, SHOW=0 (no browser at the end),
@@ -29,6 +32,7 @@ MEM="${MEM:-3072}"; CPUS="${CPUS:-2}"
 USER_NAME=gooseberry; USER_PASS=TourBerry26; LIVE_USER=gooseberry
 LUKS_PASS=BerryVault26
 [ "${SECBOOT:-0}" = 1 ] && UEFI=1
+[ "${DUALBOOT:-0}" = 1 ] && UEFI=1
 STAMP="$(date +%Y%m%d-%H%M%S)"
 RUN="$WORK/isorun-$STAMP"; OUT="$WORK/iso-results-$STAMP"
 mkdir -p "$RUN/www" "$OUT"
@@ -206,6 +210,34 @@ green = sum(1 for r, g, b in box.getdata() if g > 150 and g > r + 30 and g > b +
 print('size', im.size, 'green logo pixels', green)
 sys.exit(0 if green > 400 else 1)
 PY2
+# the entries' text stays put when the selection moves (normal entries have
+# a box as wide as the highlight's; before 0.6.1 the selected text moved
+# 8 px right and down). Down stops the countdown; Up comes back.
+qmp key down >/dev/null 2>&1; sleep 1.5
+qmp screendump "$OUT/00b-iso-boot-menu-down.png" >/dev/null 2>&1
+qmp key up >/dev/null 2>&1; sleep 1
+check "boot menu text does not move when the selection moves" python3 - "$OUT/00-iso-boot-menu.png" "$OUT/00b-iso-boot-menu-down.png" <<'PY2'
+import sys
+from PIL import Image
+def lines(path):
+    im = Image.open(path).convert('RGB'); w, h = im.size
+    x0, x1 = w // 2 - 320, w // 2 + 320
+    y0, y1 = int(h * 0.22) + 104, int(h * 0.22) + 104 + int(h * 0.36)
+    px = im.load(); rows = []
+    for y in range(y0, y1):
+        xs = [x for x in range(x0, x1) if min(px[x, y]) > 170]
+        rows.append((y, min(xs)) if xs else None)
+    out, cur = [], None
+    for r in rows + [None]:            # bands of rows with text: (top, left)
+        if r and cur is None: cur = [r[0], r[1]]
+        elif r: cur[1] = min(cur[1], r[1])
+        elif cur: out.append(tuple(cur)); cur = None
+    return out
+a, b = lines(sys.argv[1]), lines(sys.argv[2])
+print('entry 1 selected', a[:3], '/ entry 2 selected', b[:3])
+ok = len(a) >= 2 and len(a) == len(b) and all(abs(p - q) <= 1 for s, t in zip(a, b) for p, q in zip(s, t))
+sys.exit(0 if ok else 1)
+PY2
 qmp key ret >/dev/null 2>&1      # the first menu entry, without waiting
 sleep 60
 for i in $(seq 40); do shot 01-live-desktop >/dev/null 2>&1; lively 01-live-desktop && break; sleep 5; done
@@ -249,12 +281,41 @@ vx "pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1; s
 shot 03-live-desktop-clean
 
 # ---------- 2. install with Calamares ----------
+PART_CHOICE=erase
+if [ "${DUALBOOT:-0}" = 1 ]; then
+  # a disk as a PC with Windows has it (made from the live system)
+  log "Windows-like disk layout (DUALBOOT=1)"
+  vssh "sudo sh -s" >>"$OUT/run.log" 2>&1 <<'WIN'
+set -e
+sfdisk -q /dev/vda <<PT
+label: gpt
+size=300MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI system partition"
+size=16MiB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, name="Microsoft reserved partition"
+type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Basic data partition"
+PT
+udevadm settle
+mkfs.vfat -F 32 -n SYSTEM /dev/vda1
+mkfs.ntfs -Q -L Windows /dev/vda3
+mkdir -p /mnt/esp && mount /dev/vda1 /mnt/esp
+mkdir -p /mnt/esp/EFI/Microsoft/Boot /mnt/esp/EFI/Boot
+printf 'MZ fake Windows Boot Manager\n' > /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi
+cp /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi /mnt/esp/EFI/Boot/bootx64.efi
+echo bcd > /mnt/esp/EFI/Microsoft/Boot/BCD
+umount /mnt/esp
+mkdir -p /mnt/win && mount -t ntfs3 /dev/vda3 /mnt/win 2>/dev/null || mount -t ntfs-3g /dev/vda3 /mnt/win
+mkdir -p /mnt/win/Windows/System32 && echo keep > /mnt/win/Windows/System32/gooseberry-test.txt
+umount /mnt/win
+WIN
+  check "the Windows-like disk is ready (ESP, MSR, NTFS)" vssh "lsblk -no FSTYPE /dev/vda | tr '\n' ' ' | grep -q 'vfat.*ntfs'"
+  check "the live system can shrink NTFS for an install alongside (ntfsresize)" vssh "command -v ntfsresize || test -x /usr/sbin/ntfsresize"
+  PART_CHOICE=alongside
+fi
 log "Installing with Calamares"
 # test-only answers: erase the disk, the user's names (Calamares presets)
-vssh "sudo sh -c 'cat > /etc/calamares/modules/partition.conf'" <<'EOF'
+vssh "sudo sh -c 'cat > /etc/calamares/modules/partition.conf'" <<EOF
 ---
 efiSystemPartition: "/boot/efi"
-initialPartitioningChoice: erase
+initialPartitioningChoice: $PART_CHOICE
 initialSwapChoice: file
 userSwapChoices: [ none, file ]
 defaultFileSystemType: "ext4"
@@ -373,6 +434,14 @@ fi
 vssh "sudo mkdir -p /mnt/t && sudo mount $ROOTDEV /mnt/t" >>"$OUT/run.log" 2>&1
 check "installed: no automatic login left from the live system" vssh "grep -qx 'autologin-user=' /mnt/t/etc/cocon/dm.conf"
 check "installed: user $USER_NAME in sudo and netdev" vssh "grep -q '^sudo:.*$USER_NAME' /mnt/t/etc/group && grep -q '^netdev:.*$USER_NAME' /mnt/t/etc/group"
+if [ "${DUALBOOT:-0}" = 1 ]; then
+  check "dual boot: the Windows partition is still NTFS with its files" \
+    vssh "sudo mkdir -p /mnt/win && sudo mount -o ro \$(lsblk -lnpo NAME,FSTYPE /dev/vda | awk '\$2==\"ntfs\"{print \$1; exit}') /mnt/win && test -f /mnt/win/Windows/System32/gooseberry-test.txt; r=\$?; sudo umount /mnt/win; exit \$r"
+  check "dual boot: the ESP was kept (Windows Boot Manager still there, GRUB added)" \
+    vssh "sudo mkdir -p /mnt/esp && sudo mount -o ro /dev/vda1 /mnt/esp && test -f /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi && test -f /mnt/esp/EFI/Microsoft/Boot/BCD && ls /mnt/esp/EFI | grep -qiv -e microsoft -e '^boot\$'; r=\$?; ls -R /mnt/esp/EFI; sudo umount /mnt/esp; exit \$r"
+  check "dual boot: the GRUB menu has a Windows entry (os-prober)" \
+    vssh "grep -q \"menuentry 'Windows Boot Manager\" /mnt/t/boot/grub/grub.cfg"
+fi
 check "installed: live-boot and Calamares removed" vssh "! ls /mnt/t/usr/bin/calamares /mnt/t/usr/lib/live/boot >/dev/null 2>&1"
 check "installed: cocon-dm is the display manager" vssh "[ \"\$(readlink -f /mnt/t/etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ] || [ \"\$(readlink /mnt/t/etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
 check "installed: no apt proxy setting" vssh "! grep -rqis proxy /mnt/t/etc/apt/apt.conf /mnt/t/etc/apt/apt.conf.d/"

@@ -18,7 +18,7 @@ The exit status is 0 when every check passes.
 ./bench.sh                    # idle memory: cocon, lxqt, lxqt-core
 MEM=4096 SETTLE=120 ./bench.sh gooseberry gnome   # the website comparison
 ./fm-bench.sh                 # file managers: disk, start time, memory
-APT_REPO=https://gooseberryos.github.io/apt ./run.sh --desktop   # install from the apt repository
+APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the apt repository
 ./upgrade-test.sh NEW_REPO       # install from the published repo, upgrade to NEW_REPO
 ./hwtest-vm.sh [stick.img|ISO] # the hardware test stick, booted from USB with Secure Boot
 ```

@@ -693,7 +693,7 @@ check "package lists refreshed daily (APT::Periodic::Update-Package-Lists 1)" \
   vssh "apt-config dump | grep -qx 'APT::Periodic::Update-Package-Lists \"1\";'"
 check "the Gooseberry key belongs to gooseberry-archive-keyring" \
   vssh "dpkg -S /usr/share/keyrings/gooseberry-archive-keyring.asc | grep -q '^gooseberry-archive-keyring:'"
-if [ -z "${APT_REPO:-}" ] || [ "${APT_REPO%/}" = https://gooseberryos.github.io/apt ]; then
+if [ -z "${APT_REPO:-}" ] || [ "${APT_REPO%/}" = https://gooseberryos.org/apt ] || [ "${APT_REPO%/}" = https://gooseberryos.github.io/apt ]; then
   check "the Gooseberry apt source is the packaged one" \
     vssh "cmp -s /usr/lib/gooseberry/gooseberry.sources /etc/apt/sources.list.d/gooseberry.sources"
 else
@@ -761,13 +761,14 @@ restore() {
 trap restore EXIT
 dpkg -r --force-depends gooseberry-archive-keyring >/dev/null 2>&1
 [ ! -e $src ] || { echo "source left behind"; exit 1; }
-# the home page steps
+# the home page steps of 0.6.0 and older (the old address): moved to gooseberryos.org
 printf '%s\n' 'Types: deb' 'URIs: https://gooseberryos.github.io/apt' 'Suites: trixie' 'Components: main' \
   'Signed-By: /usr/share/keyrings/gooseberry-archive-keyring.asc' > $src
 dpkg -i "$deb" </dev/null >/dev/null 2>&1
 cmp -s /usr/lib/gooseberry/gooseberry.sources $src || { echo "hand-written source not taken over"; exit 1; }
+grep -qx 'URIs: https://gooseberryos.org/apt' $src || { echo "source not moved to gooseberryos.org"; exit 1; }
 # a mirror
-sed -i 's#https://gooseberryos.github.io/apt#https://mirror.example/gooseberry#' $src
+sed -i 's#https://gooseberryos.org/apt#https://mirror.example/gooseberry#' $src
 dpkg -i "$deb" </dev/null >/dev/null 2>&1
 grep -q mirror.example $src || { echo "mirror source replaced"; exit 1; }
 EOF2
@@ -1008,7 +1009,7 @@ shot 23a-optional-features
 # ssh is no desktop session: the command waits until root has moved it
 # into the session's cgroup, where logind (and so polkit) sees it as part
 # of the active desktop session, as an app started from the dock
-vx "rm -f /tmp/feat.pid /tmp/feat.go; setsid sh -c 'echo \$\$ > /tmp/feat.pid; while [ ! -e /tmp/feat.go ]; do sleep 0.2; done; pkexec /usr/libexec/gooseberry/features install earlyoom' >/tmp/feat.log 2>&1 &" >/dev/null 2>&1
+vx "rm -f /tmp/feat.pid /tmp/feat.go; setsid sh -c 'echo \$\$ > /tmp/feat.pid; while [ ! -e /tmp/feat.go ]; do sleep 0.2; done; pkexec /usr/libexec/gooseberry/features apply earlyoom spellcheck' >/tmp/feat.log 2>&1 &" >/dev/null 2>&1
 wait_for 10 vssh "test -s /tmp/feat.pid" >/dev/null 2>&1
 vsudo "cat /tmp/feat.pid > /sys/fs/cgroup\$(grep -o '/user.slice/.*' /proc/\$(pgrep -u $USER_NAME -x cocon-session | head -1)/cgroup)/cgroup.procs" >>"$OUT/run.log" 2>&1
 vssh "touch /tmp/feat.go"
@@ -1016,7 +1017,173 @@ if wait_for 15 vx "xdotool search --onlyvisible --classname cocon-polkit"; then
   sleep 1; shot 23b-polkit-dialog
   vx "xdotool type --delay 40 '$USER_PASS'; xdotool key Return" >/dev/null 2>&1
 fi
-if wait_for 120 vssh "tail -1 /tmp/feat.log | grep -qx done && dpkg -s earlyoom 2>/dev/null | grep -q '^Status: install ok installed'"; then
-  pass "a feature installs as the user, after the password (pkexec, polkit)"
-else fail "a feature installs as the user, after the password (pkexec, polkit)" "$(vssh 'tail -3 /tmp/feat.log; cat /proc/$(cat /tmp/feat.pid)/cgroup' 2>&1 | tr '\n' ' ')"; fi
+if wait_for 120 vssh "tail -1 /tmp/feat.log | grep -qx done && dpkg -s earlyoom hunspell-en-us 2>/dev/null | grep -c '^Status: install ok installed' | grep -qx 2"; then
+  pass "two features install as the user, after one password (pkexec apply, polkit)"
+  vsudo "/usr/libexec/gooseberry/features remove spellcheck" >/dev/null 2>&1
+else fail "two features install as the user, after one password (pkexec apply, polkit)" "$(vssh 'tail -3 /tmp/feat.log; cat /proc/$(cat /tmp/feat.pid)/cgroup' 2>&1 | tr '\n' ' ')"; fi
 vx "pkill -u $USER_NAME -f '^/usr/bin/python3 /usr/bin/gooseberry-welcome'" >/dev/null 2>&1
+
+# ---------- 0.6.1: Welcome apply, lock wait, new features ----------
+log "0.6.1 checks"
+F=/usr/libexec/gooseberry/features
+check "Wi-Fi regulatory database installed (wireless-regdb)" vssh "test -e /lib/firmware/regulatory.db"
+check "the features helper's apply refuses a profile group" \
+  vsudo "$F apply +git -profile:developer | grep -q '^error unknown feature'"
+check "the features helper's apply refuses an unknown feature" \
+  vsudo "$F apply git '-bash;id' | grep -q '^error unknown feature'"
+# another package manager holds the lock (apt-daily after the first boot):
+# the helper waits for it instead of failing at once
+# (an fcntl lock, as apt takes it; flock(1) locks are separate on Linux)
+vsudo "systemd-run --unit=gb-lock-test python3 -c 'import fcntl, time; f = open(\"/var/lib/dpkg/lock-frontend\", \"w\"); fcntl.lockf(f, fcntl.LOCK_EX); time.sleep(20)'" >>"$OUT/run.log" 2>&1
+sleep 1
+check "a feature installs while another package manager holds the lock (waits)" \
+  vsudo "$F install imagemagick > /tmp/lock.log 2>&1; grep -q 'Waiting for another software update' /tmp/lock.log && tail -1 /tmp/lock.log | grep -qx done"
+check "ImageMagick works" vssh "convert -version | grep -q ImageMagick"
+check "one apply removes and installs (-imagemagick +spellcheck)" \
+  vsudo "$F apply -imagemagick +spellcheck | tail -1 | grep -qx done && ! command -v convert && dpkg -s hunspell-en-us | grep -q 'install ok installed'"
+vsudo "$F remove spellcheck" >/dev/null 2>&1
+if [ "${SLOW_FEATURES:-1}" = 1 ]; then
+  check "Git brings the SSH client" vsudo "$F install git | tail -1 | grep -qx done && ssh -V"
+  check "Ruby (with Bundler) and Build tools install" \
+    vsudo "$F install ruby devtools | tail -1 | grep -qx done"
+  check "bundle and a native gem work for the user" vssh "bundle --version && gem install --user-install --no-document json -v 2.7.2 >/dev/null && ruby -e 'require \"json\"'"
+  check "removing Ruby removes Bundler" vsudo "$F remove ruby | tail -1 | grep -qx done && ! command -v bundle"
+  vsudo "$F remove git devtools" >/dev/null 2>&1
+  check "Google Chrome installs from the Gooseberry source" \
+    vsudo "$F install chrome > /tmp/chrome.log 2>&1; tail -1 /tmp/chrome.log | grep -qx done"
+  check "Google Chrome runs" vssh "google-chrome --version"
+  check "Chrome's own apt source stays off (one Google source)" \
+    vssh "test -f /etc/apt/sources.list.d/gooseberry-google-chrome.sources && ! test -e /etc/apt/sources.list.d/google-chrome.list"
+  check "apt update clean after Chrome" vsudo "! apt-get update 2>&1 | grep -qE '^(W|E):'"
+  check "Chrome is the default browser without Firefox" vx "[ \"\$($HTTPS_DEFAULT)\" = google-chrome.desktop ]"
+  check "removing Chrome removes its source; GNOME Web is the default again" \
+    vsudo "$F remove chrome | tail -1 | grep -qx done && ! ls /etc/apt/sources.list.d/ | grep -qi google"
+  check "GNOME Web is the default browser after Chrome" vx "[ \"\$($HTTPS_DEFAULT)\" = org.gnome.Epiphany.desktop ]"
+fi
+# every profile ticks Multimedia codecs
+check "every Welcome profile includes Multimedia codecs" \
+  vssh "python3 -c \"
+import configparser; c = configparser.ConfigParser(interpolation=None); c.read('/usr/share/gooseberry/features.conf')
+ps = [s for s in c.sections() if s.startswith('profile:')]
+assert ps and all('codecs' in c[s]['features'].split(';') for s in ps)\""
+
+# ---------- 0.6.1: coloured terminal, home defaults ----------
+check "a new home gets a coloured prompt and grep colours" \
+  vssh "TERM=xterm-256color bash -ic 'echo \"\$PS1\"; alias grep' 2>/dev/null | grep -q '033\\[' && TERM=xterm-256color bash -ic 'alias grep' 2>/dev/null | grep -q color=auto"
+vssh "mv ~/.bashrc ~/.bashrc.gbtest; rm -f ~/.bash_aliases"
+check "home-defaults puts back a missing .bashrc and .bash_aliases" \
+  vssh "/usr/libexec/gooseberry/home-defaults && test -f ~/.bashrc && test -f ~/.bash_aliases"
+check "home-defaults never overwrites" \
+  vssh "echo '# mine' > ~/.bash_aliases && /usr/libexec/gooseberry/home-defaults && grep -qx '# mine' ~/.bash_aliases"
+vssh "mv ~/.bashrc.gbtest ~/.bashrc; cp /etc/skel/.bash_aliases ~/.bash_aliases"
+
+# ---------- 0.6.1: battery never above 100 % (cocon patch 0035) ----------
+ctrl_bat() {
+  vx "pkill -x cocon-ctrl" >/dev/null 2>&1; sleep 1
+  in_session "env COCON_CTRL_TEST_BAT=$1 cocon-ctrl --daemon"; sleep 3
+  vx "cocon-ctrl --toggle" >/dev/null 2>&1; sleep 2
+  vx 'for w in $(xdotool search --classname cocon-ctrl); do i=$(xwininfo -id $w); grep -q IsViewable <<<"$i" && [ "$(sed -n "s/ *Height: //p" <<<"$i")" -gt 100 ] && { echo $(sed -n "s/ *Absolute upper-left X: *//p;s/ *Absolute upper-left Y: *//p;s/ *Width: *//p;s/ *Height: *//p" <<<"$i"); exit 0; }; done; exit 1' 2>/dev/null
+}
+G100="$(ctrl_bat 100)"; shot qs-bat-100; vx "cocon-ctrl --toggle" >/dev/null 2>&1
+G102="$(ctrl_bat 102)"; shot qs-bat-102; vx "cocon-ctrl --toggle" >/dev/null 2>&1
+vx "pkill -x cocon-ctrl" >/dev/null 2>&1; in_session "cocon-ctrl --daemon"
+if [ -n "$G100" ] && [ "$G100" = "$G102" ] && python3 - "$OUT/qs-bat-100.png" "$OUT/qs-bat-102.png" $G100 <<'PY'
+import sys
+from PIL import Image, ImageChops
+x, y, w, h = map(int, sys.argv[3:7])
+a, b = (Image.open(f).convert('RGB').crop((x, y, x + w, y + h)) for f in sys.argv[1:3])
+sys.exit(0 if ImageChops.difference(a, b).getbbox() is None else 1)
+PY
+then pass "quick settings show 100 % for a battery that reports 102 %"
+else fail "quick settings show 100 % for a battery that reports 102 %" "geometry '$G100' / '$G102'"; fi
+
+# ---------- 0.6.1: Super+T, Super+arrows, edge drag (cocon patch 0037) ----------
+log "Window snapping"
+vx "pkill -x xfce4-terminal" >/dev/null 2>&1; sleep 1
+vx "xdotool key super+t" >/dev/null 2>&1
+if wait_for 10 vx "xdotool search --onlyvisible --class xfce4-terminal"; then pass "Super+T opens a terminal"
+else fail "Super+T opens a terminal"; fi
+sleep 1
+TW="$(vx "xdotool search --onlyvisible --class xfce4-terminal | tail -1" 2>/dev/null)"
+vx "xdotool windowsize $TW 700 450 windowmove $TW 400 250 windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
+# frame x y w h of the terminal; the work area of desktop 0
+fgeo() { vx "f=\$(xwininfo -id $TW -children | awk '/Parent window id/{print \$4}'); xwininfo -id \$f | awk '/Absolute upper-left X/{x=\$4}/Absolute upper-left Y/{y=\$4}/Width/{w=\$2}/Height/{h=\$2}END{print x, y, w, h}'" 2>/dev/null; }
+maxed() { vx "xprop -id $TW _NET_WM_STATE | grep -q MAXIMIZED_HORZ"; }
+read -r WAX WAY WAW WAH <<<"$(vx "xprop -root _NET_WORKAREA | tr -d , | awk '{print \$3, \$4, \$5, \$6}'" 2>/dev/null)"
+G0="$(fgeo)"
+near() { [ "${1#-}" -le "$2" ] 2>/dev/null; }   # |a| <= b
+is_half() { # SIDE: frame at that half of the work area (within the terminal's size steps)
+  local x y w h; read -r x y w h <<<"$(fgeo)"
+  local want=$WAX; [ "$1" = right ] && want=$((WAX + WAW / 2))
+  near $((x - want)) 2 && near $((y - WAY)) 2 && near $((w - WAW / 2)) 12 && near $((h - WAH)) 20
+}
+vx "xdotool key super+Left" >/dev/null 2>&1; sleep 1; shot snap-left
+if is_half left; then pass "Super+Left: the left half of the work area" "$(fgeo)"; else fail "Super+Left: the left half of the work area" "$(fgeo), work area $WAX $WAY $WAW $WAH"; fi
+vx "xdotool key super+Right" >/dev/null 2>&1; sleep 1
+if [ "$(fgeo)" = "$G0" ]; then pass "Super+Right on the left half: back to the size from before"; else fail "Super+Right on the left half: back to the size from before" "$(fgeo) / $G0"; fi
+vx "xdotool key super+Right" >/dev/null 2>&1; sleep 1
+if is_half right; then pass "Super+Right: the right half"; else fail "Super+Right: the right half" "$(fgeo)"; fi
+vx "xdotool key super+Up" >/dev/null 2>&1; sleep 1
+check "Super+Up maximizes" maxed
+vx "xdotool key super+Down" >/dev/null 2>&1; sleep 1
+if ! maxed && is_half right; then pass "Super+Down on a window maximized from a half: the half again"; else fail "Super+Down on a window maximized from a half: the half again" "$(fgeo)"; fi
+vx "xdotool key super+Down" >/dev/null 2>&1; sleep 1
+if [ "$(fgeo)" = "$G0" ]; then pass "Super+Down on a half: the size from before"; else fail "Super+Down on a half: the size from before" "$(fgeo) / $G0"; fi
+# drag by the title bar (xdotool moves the pointer like a mouse)
+drag_to() {
+  local x y w h; read -r x y w h <<<"$(fgeo)"
+  vx "xdotool mousemove $((x + w / 2)) $((y + 12)) sleep 0.2 mousedown 1 sleep 0.2 mousemove $((x + w / 2 + 30)) $((y + 40)) sleep 0.3 mousemove $1 $2 sleep 0.6" >/dev/null 2>&1
+  [ -n "$3" ] && shot "$3"
+  PREVIEW="$(vx "xdotool search --onlyvisible --classname cocon-snap-preview" 2>/dev/null | head -1)"
+  vx "xdotool mouseup 1" >/dev/null 2>&1; sleep 1
+}
+drag_to $((WAX + WAW / 2)) 2 snap-preview-top
+[ -n "$PREVIEW" ] && pass "a preview shows while a window is held at the top" || fail "a preview shows while a window is held at the top"
+check "a window dragged to the top is maximized" maxed
+drag_to $((WAX + WAW / 2)) $((WAY + WAH / 2))
+if ! maxed && near $(( $(fgeo | cut -d' ' -f3) - $(cut -d' ' -f3 <<<"$G0") )) 0; then pass "a maximized window dragged away gets its size from before"
+else fail "a maximized window dragged away gets its size from before" "$(fgeo) / $G0"; fi
+drag_to $((WAX + 2)) $((WAY + WAH / 2)) snap-preview-left
+if is_half left; then pass "a window dragged to the dock's edge fills the left half"; else fail "a window dragged to the dock's edge fills the left half" "$(fgeo)"; fi
+drag_to $((WAX + WAW - 1)) $((WAY + WAH / 2))
+if is_half right; then pass "a window dragged to the right edge fills the right half"; else fail "a window dragged to the right edge fills the right half" "$(fgeo)"; fi
+check "dragging to an edge does not switch the desktop" vx "xprop -root _NET_CURRENT_DESKTOP | grep -q '= 0$'"
+drag_to $((WAX + WAW / 2)) $((WAY + WAH / 2))
+if near $(( $(fgeo | cut -d' ' -f3) - $(cut -d' ' -f3 <<<"$G0") )) 0; then pass "a half-screen window dragged away gets its size from before"
+else fail "a half-screen window dragged away gets its size from before" "$(fgeo) / $G0"; fi
+
+# ---------- 0.6.1: maximized windows have square corners (picom) ----------
+vx "xdotool key super+Up" >/dev/null 2>&1; sleep 1.5; shot maximized-corners
+if python3 - "$OUT/maximized-corners.png" "$WAX" "$WAY" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); x, y = int(sys.argv[2]), int(sys.argv[3])
+# the title bar's own colour reaches its very corner (rounded: the panel or
+# the wallpaper shows there)
+c, inside = im.getpixel((x, y)), im.getpixel((x + 14, y + 4))
+sys.exit(0 if max(abs(a - b) for a, b in zip(c, inside)) <= 12 else 1)
+PY
+then pass "a maximized window has square corners"; else fail "a maximized window has square corners"; fi
+vx "xdotool key super+Down; pkill -x xfce4-terminal" >/dev/null 2>&1
+
+# ---------- 0.6.1: no desktop icons behind the overview and the app grid (cocon patch 0036) ----------
+vssh "mkdir -p ~/Desktop && echo test > ~/Desktop/icon-test.txt"; sleep 3
+vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2.5; shot overview-icon
+vx "cocon-dash --hide; sleep 1; cocon-dash --toggle-apps" >/dev/null 2>&1; sleep 2.5; shot apps-icon
+vx "cocon-dash --hide" >/dev/null 2>&1
+vssh "rm -f ~/Desktop/icon-test.txt"; sleep 3
+vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2.5; shot overview-noicon
+vx "cocon-dash --hide; sleep 1; cocon-dash --toggle-apps" >/dev/null 2>&1; sleep 2.5; shot apps-noicon
+vx "cocon-dash --hide" >/dev/null 2>&1
+same_area() { # A B: the top-left desktop icon area is the same in both
+  python3 - "$OUT/$1.png" "$OUT/$2.png" "$WAX" "$WAY" <<'PY'
+import sys
+from PIL import Image, ImageChops, ImageStat
+x, y = int(sys.argv[3]), int(sys.argv[4])
+a, b = (Image.open(f).convert('L').crop((x, y, x + 110, y + 110)) for f in sys.argv[1:3])
+# mean difference: an icon changes it a lot, the search field's cursor not
+sys.exit(0 if ImageStat.Stat(ImageChops.difference(a, b)).mean[0] <= 3 else 1)
+PY
+}
+same_area overview-icon overview-noicon && pass "no desktop icon behind the overview" || fail "no desktop icon behind the overview"
+same_area apps-icon apps-noicon && pass "no desktop icon behind the app grid" || fail "no desktop icon behind the app grid"
