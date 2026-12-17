@@ -446,7 +446,7 @@ if [ "${DUALBOOT:-0}" = 1 ]; then
   check "dual boot: the ESP was kept (Windows Boot Manager still there, GRUB added)" \
     vssh "sudo mkdir -p /mnt/esp && sudo mount -o ro /dev/vda1 /mnt/esp && test -f /mnt/esp/EFI/Microsoft/Boot/bootmgfw.efi && test -f /mnt/esp/EFI/Microsoft/Boot/BCD && ls /mnt/esp/EFI | grep -qiv -e microsoft -e '^boot\$'; r=\$?; ls -R /mnt/esp/EFI; sudo umount /mnt/esp; exit \$r"
   check "dual boot: the GRUB menu has a Windows entry (os-prober)" \
-    vssh "grep -q \"menuentry 'Windows Boot Manager\" /mnt/t/boot/grub/grub.cfg"
+    vssh "sudo grep -q \"menuentry 'Windows Boot Manager\" /mnt/t/boot/grub/grub.cfg"
 fi
 check "installed: live-boot and Calamares removed" vssh "! ls /mnt/t/usr/bin/calamares /mnt/t/usr/lib/live/boot >/dev/null 2>&1"
 check "installed: cocon-dm is the display manager" vssh "[ \"\$(readlink -f /mnt/t/etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ] || [ \"\$(readlink /mnt/t/etc/systemd/system/display-manager.service)\" = /usr/lib/systemd/system/cocon-dm.service ]"
