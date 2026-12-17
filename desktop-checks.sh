@@ -1044,6 +1044,10 @@ check "one apply removes and installs (-imagemagick +spellcheck)" \
 vsudo "$F remove spellcheck" >/dev/null 2>&1
 if [ "${SLOW_FEATURES:-1}" = 1 ]; then
   check "Git brings the SSH client" vsudo "$F install git | tail -1 | grep -qx done && ssh -V"
+  # the test's own ssh server depends on openssh-client: removing Git must
+  # keep both (0.6.1 removed the SSH server with it)
+  check "removing Git keeps a package another one needs (the SSH server)" \
+    vsudo "$F remove git | tail -1 | grep -qx done && ! command -v git && dpkg -s openssh-server openssh-client | grep -c '^Status: install ok installed' | grep -qx 2"
   check "Ruby (with Bundler) and Build tools install" \
     vsudo "$F install ruby devtools | tail -1 | grep -qx done"
   check "bundle and a native gem work for the user" vssh "bundle --version && gem install --user-install --no-document json -v 2.7.2 >/dev/null && ruby -e 'require \"json\"'"
@@ -1133,7 +1137,7 @@ if [ "$(fgeo)" = "$G0" ]; then pass "Super+Down on a half: the size from before"
 drag_to() {
   local x y w h; read -r x y w h <<<"$(fgeo)"
   vx "xdotool mousemove $((x + w / 2)) $((y + 12)) sleep 0.2 mousedown 1 sleep 0.2 mousemove $((x + w / 2 + 30)) $((y + 40)) sleep 0.3 mousemove $1 $2 sleep 0.6" >/dev/null 2>&1
-  [ -n "$3" ] && shot "$3"
+  [ -n "${3:-}" ] && shot "$3"
   PREVIEW="$(vx "xdotool search --onlyvisible --classname cocon-snap-preview" 2>/dev/null | head -1)"
   vx "xdotool mouseup 1" >/dev/null 2>&1; sleep 1
 }
