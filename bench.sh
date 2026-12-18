@@ -167,9 +167,11 @@ EOF
       local gbd gbv
       gbd="$(dirname "$HERE")/gooseberry-desktop/dist"
       gbv="$(ls -t "$gbd"/gooseberry-settings_*_all.deb | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
-      scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$gbd"/gooseberry-{desktop,settings,theme,boot}_"${gbv}"_all.deb \
+      # every Gooseberry package of that version (0.6 added base, welcome
+      # and archive-keyring, which gooseberry-desktop depends on)
+      scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$gbd"/gooseberry-*_"${gbv}"_all.deb \
         "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || { stop_vm; return 1; }
-      PKGS="/tmp/$(basename "$DEB") $(for p in desktop settings theme boot; do printf '/tmp/gooseberry-%s_%s_all.deb ' "$p" "$gbv"; done)"
+      PKGS="/tmp/$(basename "$DEB") $(cd "$gbd" && for f in gooseberry-*_"${gbv}"_all.deb; do printf '/tmp/%s ' "$f"; done)"
       SESSION=Cocon; PANEL=cocon-panel
       echo "package $(basename "$DEB") gooseberry $gbv" > "$D/info.txt" ;;
     gnome)
@@ -193,6 +195,11 @@ EOF
   vsudo "export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q $REC $PKGS" >> "$D/apt.log" 2>&1 ||
     vsudo "export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a; apt-get install -y -q -f" \
       >> "$D/apt.log" 2>&1 || { log "$desk: install failed (see $D/apt.log)"; stop_vm; return 1; }
+  # the retry above can "succeed" without installing anything: check
+  local want
+  case "$desk" in gooseberry) want=gooseberry-desktop ;; cocon) want=cocon ;; *) want="${PKGS%% *}" ;; esac
+  vssh "dpkg-query -W -f '\${Status}' $want 2>/dev/null | grep -q 'install ok installed'" ||
+    { log "$desk: $want is not installed (see $D/apt.log)"; stop_vm; return 1; }
   after="$(vssh "dpkg-query -W -f '\${Installed-Size}\n' | awk '{s+=\$1} END{print int(s/1024)}'")"
   echo "disk_mib $((after - before))" >> "$D/info.txt"
   vssh "dpkg-query -W -f '\${Package} \${Version}\n'" > "$D/packages.txt"
