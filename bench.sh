@@ -25,6 +25,9 @@
 #   SETTLE=90                     seconds of idle after login before measuring
 #   SAMPLES=5 INTERVAL=10         memory samples, seconds apart (median kept)
 #   GUI=1                         show the VM screen while it runs
+#   WELCOME=done                  gooseberry: the Welcome tour already seen,
+#                                 as on every login after the first
+#                                 (WELCOME=open measures the first login)
 #
 # Needs: qemu-system-x86_64, qemu-img, /dev/kvm, python3, ssh, curl. No root.
 set -uo pipefail
@@ -36,6 +39,7 @@ CPUS="${CPUS:-2}"
 SETTLE="${SETTLE:-90}"
 SAMPLES="${SAMPLES:-5}"
 INTERVAL="${INTERVAL:-10}"
+WELCOME="${WELCOME:-done}"
 DEB="${DEB:-$(ls -t "$(dirname "$HERE")"/cocon/dist/cocon_*_amd64.deb 2>/dev/null | head -1)}"
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
 IMG_NAME="debian-13-generic-amd64.qcow2"
@@ -209,6 +213,12 @@ EOF
     printf '[Seat:*]\nautologin-user=$USER_NAME\nautologin-session=$SESSION\n' > /etc/lightdm/lightdm.conf.d/50-bench.conf
     echo /usr/sbin/lightdm > /etc/X11/default-display-manager
     systemctl disable sddm gdm3 2>/dev/null; systemctl enable --force lightdm" >> "$D/apt.log" 2>&1
+  # WELCOME=done: the Welcome tour already seen, as on every login after
+  # the first (it opens by itself only once); WELCOME=open keeps it
+  if [ "$desk" = gooseberry ] && [ "$WELCOME" = done ]; then
+    vssh "mkdir -p ~/.config/gooseberry && touch ~/.config/gooseberry/welcome-done" >/dev/null 2>&1
+    echo "welcome done (tour already seen)" >> "$D/info.txt"
+  fi
   log "$desk: rebooting into the session"
   vsudo "systemctl reboot" >/dev/null 2>&1
   sleep 10

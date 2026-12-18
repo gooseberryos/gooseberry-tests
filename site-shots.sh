@@ -8,7 +8,7 @@
 # Scenes (all at 1920x1080):
 #   desktop        mixed mode (the default): Files in Pictures, Terminal
 #                  with fastfetch (Gooseberry logo), Image Viewer with the
-#                  light wallpaper
+#                  dark wallpaper
 #   desktop-light  light mode: Text Editor with a note, Files in Documents
 #   desktop-dark   dark mode: Terminal with fastfetch, Image Viewer
 #   browser        mixed mode: GNOME Web on the Gooseberry OS home page,
@@ -21,8 +21,8 @@
 #   locked         the lock screen
 # SITE_URL is the page the browser scene opens (default the live site;
 # http://10.0.2.2:PORT/ reaches a server on the host, for a new design).
-# Pictures holds the real Gooseberry wallpapers (gooseberry-theme), and the
-# Image Viewer opens those. Everything shown is the real session: no editing.
+# Pictures holds the real Gooseberry wallpapers (gooseberry-theme); the
+# Image Viewer always opens the dark one. Everything shown is the real session: no editing.
 # The greeter keeps the size it started with, so the 1280x800 greeter
 # and boot splash screenshots of run.sh are used for those.
 set -uo pipefail
@@ -73,7 +73,7 @@ vx "pkill -x cocon-welcome; pkill -f '^/usr/bin/python3 /usr/bin/gooseberry-welc
 
 # ---------- content: pictures, documents ----------
 vssh "xdg-user-dirs-update 2>/dev/null; mkdir -p Documents Music Pictures Videos Downloads Projects; \
-  cp /usr/share/backgrounds/gooseberry/*.jpg Pictures/" >/dev/null 2>&1
+  for f in /usr/share/backgrounds/gooseberry/gooseberry-*.jpg; do b=\${f##*/gooseberry-}; cp \$f Pictures/\$b; done" >/dev/null 2>&1
 vssh "cat > Documents/weekend-trip.md" <<'NOTE'
 # Weekend trip
 
@@ -117,8 +117,9 @@ FF_FIELDS='title:separator:os:kernel:de:wm:theme:icons:font:terminal:memory:disk
 # ---------- desktop: mixed mode, Files, Terminal with fastfetch, Image Viewer ----------
 FILES=$(open_win "cocon-files \$HOME/Pictures")
 place "$FILES" 900 500 130 110
-VIEW=$(open_win "cocon-image \$HOME/Pictures/gooseberry-light.jpg")
-place "$VIEW" 820 540 420 500
+VIEW=$(open_win "cocon-image \$HOME/Pictures/dark.jpg")
+# the picture area 16:9 (GTK adds 24+24 px of shadow at the sides, 48 at top and bottom with the header)
+place "$VIEW" 820 530 420 505
 TERM_ID=$(open_win "x-terminal-emulator")
 place "$TERM_ID" 900 470 960 80
 sleep 1
@@ -143,7 +144,7 @@ close_all "$FILES" "$EDIT"
 
 # ---------- dark mode: Terminal and Image Viewer ----------
 theme dark
-VIEW=$(open_win "cocon-image \$HOME/Pictures/gooseberry-dark.jpg")
+VIEW=$(open_win "cocon-image \$HOME/Pictures/dark.jpg")
 place "$VIEW" 940 620 160 110
 TERM_ID=$(open_win "x-terminal-emulator")
 place "$TERM_ID" 860 540 960 470
@@ -158,7 +159,7 @@ shot desktop-dark
 close_all "$VIEW" "$TERM_ID"
 
 # ---------- quick settings (dark mode) ----------
-VIEW=$(open_win "cocon-image \$HOME/Pictures/gooseberry-login.jpg")
+VIEW=$(open_win "cocon-image \$HOME/Pictures/dark.jpg")
 place "$VIEW" 1100 700 300 200
 vx "cocon-ctrl --toggle" >/dev/null 2>&1
 sleep 3
