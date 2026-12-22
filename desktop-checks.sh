@@ -678,9 +678,26 @@ if wait_for 10 vssh "grep -q '3 packages can be updated' /tmp/notify.log"; then 
 else fail "update-check: notification for 3 updates"; fi
 vx "GOOSEBERRY_UPDATES=3 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
 sleep 1
-check "update-check: the notification has an Install Updates button" vssh "grep -q 'Install Updates' /tmp/notify.log"
+check "update-check: the notification opens Software Update (desktop-entry hint)" \
+  vssh "grep -A1 '\"desktop-entry\"' /tmp/notify.log | grep -q 'gooseberry-software-update'"
+check "update-check: the panel opens it (x-cocon-open-entry hint)" vssh "grep -q 'x-cocon-open-entry' /tmp/notify.log"
+check "update-check: nothing stays running for the notification" vx "! pgrep -f '[u]pdate-check --notify'"
+check "the panel announces x-cocon-open-entry" \
+  vx "gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.GetCapabilities | grep -q x-cocon-open-entry"
+check "Software Update is in the app menu" \
+  vssh "desktop-file-validate /usr/share/applications/gooseberry-software-update.desktop"
 if [ "$(vssh "grep -c 'packages can be updated' /tmp/notify.log")" = 1 ]; then pass "update-check: the same count is not told twice"
 else fail "update-check: the same count is not told twice"; fi
+# a click on the popup opens Software Update (the terminal asks for the
+# password; closed without answering)
+vx "rm -rf ~/.local/state/gooseberry; GOOSEBERRY_UPDATES=4 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
+sleep 1
+vx "xdotool mousemove $((ROOT_W - 300)) 60 click 1" >/dev/null 2>&1
+if wait_for 10 vx "xdotool search --onlyvisible --name 'Updating Gooseberry OS'"; then
+  pass "a click on the update notification opens Software Update"
+else fail "a click on the update notification opens Software Update"; fi
+shot 15-software-update
+vx "wmctrl -c 'Updating Gooseberry OS'; xdotool mousemove 640 400" >/dev/null 2>&1; sleep 1
 check "update-check service runs with the real apt count" \
   vx "systemctl --user start gooseberry-update-check.service && [ \"\$(systemctl --user show -p Result --value gooseberry-update-check.service)\" = success ]"
 
