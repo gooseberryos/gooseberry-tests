@@ -1102,6 +1102,9 @@ if [ -n "$G100" ] && [ "$G100" = "$G102" ] && python3 - "$OUT/qs-bat-100.png" "$
 import sys
 from PIL import Image, ImageChops
 x, y, w, h = map(int, sys.argv[3:7])
+# the battery tile only (left of the bottom row of tiles): the memory tile
+# next to it changes between the two shots
+x, y, w, h = x, y + int(h * 0.58), w // 3, int(h * 0.2)
 a, b = (Image.open(f).convert('RGB').crop((x, y, x + w, y + h)) for f in sys.argv[1:3])
 sys.exit(0 if ImageChops.difference(a, b).getbbox() is None else 1)
 PY
@@ -1198,3 +1201,56 @@ PY
 }
 same_area overview-icon overview-noicon && pass "no desktop icon behind the overview" || fail "no desktop icon behind the overview"
 same_area apps-icon apps-noicon && pass "no desktop icon behind the app grid" || fail "no desktop icon behind the app grid"
+
+# ---------- 0.6.4: memory, what does not run (cocon patch 0042) ----------
+log "Memory: what does not run"
+# no modem in the VM: ModemManager is skipped at boot (its unit's
+# ConditionPathExistsGlob), whatever NetworkManager asks over D-Bus
+check "no ModemManager without a modem" \
+  vssh "! pgrep -x ModemManager && systemctl show -p ConditionResult ModemManager | grep -qx ConditionResult=no"
+# virtual card without 3D: no glamor attempt, no llvmpipe heap in Xorg
+if vssh "readlink /sys/class/drm/card0/device/driver | grep -qE '/(bochs-drm|cirrus|cirrus-qemu|qxl|hyperv_drm|vboxvideo)\$'"; then
+  check "Xorg: no glamor on a virtual card without 3D" vsudo "grep -q 'glamor disabled' /var/log/Xorg.0.log"
+fi
+# Bluetooth without Blueman's applet: two virtual controllers (btvirt on
+# /dev/vhci), hci1 pairs with hci0 through bluetoothctl; hci0's side asks
+# the session's default agent, cocon-ctrl, which shows its card
+if vsudo "/usr/libexec/gooseberry/features install bluetooth | tail -1 | grep -qx done && apt-get install -y -q bluez-test-tools && modprobe hci_vhci" >>"$OUT/run.log" 2>&1; then
+  pass "Bluetooth feature installs"
+  # the applet is started over D-Bus by systemd: it must know the desktop
+  # to read the [org.blueman.general:Cocon] defaults (no tray icon)
+  check "D-Bus activated programs know the desktop (XDG_CURRENT_DESKTOP=Cocon)" \
+    vssh "systemctl --user show-environment | grep -qx XDG_CURRENT_DESKTOP=Cocon"
+  check "Blueman's autostart entry is hidden in the Cocon session" \
+    vssh "grep -qx 'NotShowIn=Cocon;' /etc/xdg/gooseberry/autostart/blueman.desktop"
+  vsudo "(btvirt -l2 >/tmp/btvirt.log 2>&1 &); sleep 3; for i in 0 1; do btmgmt --index \$i power on; done" >>"$OUT/run.log" 2>&1
+  A0=$(vsudo "btmgmt --index 0 info" 2>/dev/null | awk '/addr/ {print $2; exit}')
+  A1=$(vsudo "btmgmt --index 1 info" 2>/dev/null | awk '/addr/ {print $2; exit}')
+  vsudo "{ echo 'select $A0'; echo 'pairable on'; echo 'discoverable on'; sleep 1; } | bluetoothctl" >>"$OUT/run.log" 2>&1
+  # bluetoothctl's own agent answers hci1's side (DisplayYesNo: the same
+  # code on both sides, numeric comparison)
+  vsudo "( { echo 'agent DisplayYesNo'; sleep 1; echo 'select $A1'; sleep 1; echo 'scan on'; sleep 6; echo 'scan off'; \
+    echo 'pair $A0'; sleep 4; echo yes; sleep 25; } | bluetoothctl > /tmp/pair.log 2>&1 ) < /dev/null > /dev/null 2>&1 &" >/dev/null 2>&1
+  if wait_for 25 vx "xdotool search --onlyvisible --name '^Bluetooth\$'"; then
+    sleep 1; shot 24a-bluetooth-pair
+    pass "pairing request shows cocon-ctrl's card"
+    vx "xdotool key Return" >/dev/null 2>&1
+  else fail "pairing request shows cocon-ctrl's card"; fi
+  BTDEV=/org/bluez/hci0/dev_$(echo "$A1" | tr : _)
+  if wait_for 20 vsudo "busctl --system get-property org.bluez $BTDEV org.bluez.Device1 Paired | grep -qx 'b true'"; then
+    pass "Pair on the card pairs the device"
+    # the virtual controllers may report Paired once before the card is
+    # answered; the trust follows the Paired that comes after it
+    check "a device paired through the card is trusted" \
+      wait_for 10 vsudo "busctl --system get-property org.bluez $BTDEV org.bluez.Device1 Trusted | grep -qx 'b true'"
+  else fail "Pair on the card pairs the device" "$(vssh 'tail -5 /tmp/pair.log' 2>&1 | tr -d '\r' | tr '\n' ' ')"; fi
+  check "no Blueman applet or obexd before Devices is opened" vssh "! pgrep -x blueman-applet && ! pgrep -x obexd"
+  vx "blueman-manager >/dev/null 2>&1 &" >/dev/null 2>&1
+  check "Devices (blueman-manager) starts the applet" wait_for 20 vssh "pgrep -x blueman-applet"
+  sleep 2; shot 24b-bluetooth-devices
+  # two commands: chained, xdotool sends the key as a synthetic event,
+  # which GTK ignores
+  vx "xdotool search --onlyvisible --class blueman-manager windowactivate --sync; xdotool key ctrl+q" >/dev/null 2>&1
+  check "closing Devices stops the applet and obexd" wait_for 20 vssh "! pgrep -x blueman-applet && ! pgrep -x obexd"
+  vsudo "pkill -x bluetoothctl; pkill -x btvirt; apt-get remove -y -q bluez-test-tools; /usr/libexec/gooseberry/features remove bluetooth" >>"$OUT/run.log" 2>&1
+else fail "Bluetooth feature installs"; fi
