@@ -268,6 +268,10 @@ check "installer: this release's version, Gooseberry stylesheet, hostname from t
 check "no build-time apt proxy left in the image" vssh "! grep -rqis 'proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/"
 check "no floppy driver in the image" vssh '! ls /usr/lib/modules/*/kernel/drivers/block/floppy.ko* 2>/dev/null | grep -q .'
 check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"
+# live-build writes /etc/os-release at bootstrap from Debian's file; the
+# image hook writes it again from Gooseberry's (IMAGE_ID=live kept)
+check "live session says Gooseberry OS (os-release, hostnamectl)" \
+  vssh "grep -qx ID=gooseberry /etc/os-release && grep -qx IMAGE_ID=live /etc/os-release && hostnamectl | grep -q 'Operating System: Gooseberry OS'"
 if [ "${SECBOOT:-0}" = 1 ]; then
   check "live system booted with Secure Boot on" \
     vssh "sudo dmesg | grep -qi 'secure boot enabled'"

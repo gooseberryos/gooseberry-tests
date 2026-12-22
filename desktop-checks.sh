@@ -1254,3 +1254,13 @@ if vsudo "/usr/libexec/gooseberry/features install bluetooth | tail -1 | grep -q
   check "closing Devices stops the applet and obexd" wait_for 20 vssh "! pgrep -x blueman-applet && ! pgrep -x obexd"
   vsudo "pkill -x bluetoothctl; pkill -x btvirt; apt-get remove -y -q bluez-test-tools; /usr/libexec/gooseberry/features remove bluetooth" >>"$OUT/run.log" 2>&1
 else fail "Bluetooth feature installs"; fi
+
+# ---------- 0.6.4: a feature removes only what it installed ----------
+log "Feature records"
+st_inst() { echo "dpkg-query -W -f '\${db:Status-Status}' $1 2>/dev/null | grep -qx installed"; }
+vsudo "DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends simple-scan" >>"$OUT/run.log" 2>&1
+check "Scanner feature installs, its record lists only what it added" \
+  vsudo "/usr/libexec/gooseberry/features install scanner | tail -1 | grep -qx done && grep -qx sane-airscan /var/lib/gooseberry/features/scanner && ! grep -qx simple-scan /var/lib/gooseberry/features/scanner"
+check "removing the feature keeps simple-scan (installed before), removes sane-airscan" \
+  vsudo "/usr/libexec/gooseberry/features remove scanner | tail -1 | grep -qx done && $(st_inst simple-scan) && ! $(st_inst sane-airscan) && ! test -e /var/lib/gooseberry/features/scanner"
+vsudo "apt-get remove -y -q simple-scan" >>"$OUT/run.log" 2>&1
