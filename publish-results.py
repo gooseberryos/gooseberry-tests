@@ -318,8 +318,8 @@ def main():
 {chr(10).join(details)}
 
         <p class="gallery-note">The test scripts are in
-        <a href="{REPO_URL}">gooseberry-tests</a>. Gooseberry OS is an early hobby
-        project: a failing check here is work in progress, not a release.</p>
+        <a href="{REPO_URL}">gooseberry-tests</a>. Gooseberry OS is in beta: a
+        failing check here is work in progress, not a release.</p>
       </div>
     </section>
   </main>
