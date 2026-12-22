@@ -8,8 +8,8 @@ installed-results link points at the run.sh results of the installed
 system. SITE_DIR defaults to ../gooseberryos.github.io.
 
 Writes:
-  SITE_DIR/test-results.html                  the page (header and footer
-                                              taken from index.html)
+  SITE_DIR/src/pages/test-results.html        the page, then scripts/build.py
+                                              writes SITE_DIR/test-results.html
   SITE_DIR/assets/test-results/latest/*.webp  screenshots of this run
                                               (the previous ones removed)
   SITE_DIR/assets/test-results/history.json   one summary line per run
@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 from PIL import Image
@@ -95,18 +96,6 @@ def convert(src, dst):
         im = im.resize((SHOT_W, round(im.height * SHOT_W / im.width)), Image.LANCZOS)
     im.save(dst, "WEBP", quality=72, method=6)
     return im.size
-
-
-def site_chrome(site):
-    """header and footer of index.html, with in-page links made absolute"""
-    with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
-        idx = f.read()
-    header = re.search(r"  <header class=\"site-header\">.*?</header>\n", idx, re.S).group(0)
-    footer = re.search(r"  <footer class=\"site-footer\">.*?</footer>\n", idx, re.S).group(0)
-    header = header.replace('href="#', 'href="/#')
-    header = header.replace('<a href="/test-results.html">',
-                            '<a href="/test-results.html" aria-current="page">')
-    return header, footer
 
 
 def checks_html(checks):
@@ -184,7 +173,6 @@ def main():
         json.dump(history, f, indent=1)
         f.write("\n")
 
-    header, footer = site_chrome(site)
     date_text = f"{when.day} {when.strftime('%B %Y')}, {when.strftime('%H:%M')}"
     total = passed + failed
     state = "pass" if failed == 0 else "fail"
@@ -257,6 +245,8 @@ def main():
     page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
+<!-- include:analytics -->
+
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Test results — Gooseberry OS</title>
@@ -272,12 +262,9 @@ def main():
   <meta property="og:url" content="{SITE_URL}/test-results.html">
   <meta property="og:image" content="{SITE_URL}/assets/img/social.png">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="/favicon.ico" sizes="48x48">
-  <link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
-  <link rel="manifest" href="/site.webmanifest">
-  <link rel="preload" href="/assets/fonts/Cantarell-VF.otf" as="font" type="font/otf" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css">
+<!-- include:head-icons -->
+<!-- include:head-font -->
+<!-- include:head-css -->
   <script>
     (function () {{
       try {{
@@ -290,7 +277,8 @@ def main():
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
-{header}
+<!-- include:header home="/" active="test-results" -->
+
   <main id="main">
     <section class="section results-page">
       <div class="wrap">
@@ -336,13 +324,16 @@ def main():
     </section>
   </main>
 
-{footer}
-  <script src="/assets/js/site.js" defer></script>
-</body>
-</html>
+<!-- include:footer -->
 """
-    with open(os.path.join(site, "test-results.html"), "w", encoding="utf-8") as f:
+    # The site's pages are generated from src/pages by scripts/build.py,
+    # which stitches in the shared head, header and footer: write the
+    # source page, then rebuild (writing only the generated page would be
+    # overwritten by the next build).
+    with open(os.path.join(site, "src", "pages", "test-results.html"), "w", encoding="utf-8") as f:
         f.write(page)
+    subprocess.run([sys.executable, os.path.join(site, "scripts", "build.py")], check=True,
+                   stdout=subprocess.DEVNULL)
     n_shots = sum(len(v) for v in figs.values())
     print(f"test-results.html: {passed} passed, {failed} failed, {n_shots} screenshots")
 
