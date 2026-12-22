@@ -26,6 +26,13 @@ check "Debian's os-release, issue and issue.net diverted" \
 check "/etc/debian_version untouched" vssh "dpkg -S /etc/debian_version | grep -q '^base-files:'"
 check "GRUB_DISTRIBUTOR (EFI directory) stays Debian" \
   vssh "sh -c '. /etc/default/grub; for f in /etc/default/grub.d/*.cfg; do . \$f; done 2>/dev/null; case \$GRUB_DISTRIBUTOR in Debian*) ;; *) echo \$GRUB_DISTRIBUTOR; exit 1;; esac'"
+check "GRUB menu entries say Gooseberry OS, not Debian" \
+  vsudo "grep -q \"^menuentry 'Gooseberry OS GNU/Linux'\" /boot/grub/grub.cfg && ! grep -q \"menuentry 'Debian GNU/Linux\" /boot/grub/grub.cfg"
+# gooseberry-boot's initramfs hook: drivers of absent graphics chips stay
+# out, the driver of the one present stays in
+check "initramfs: no amdgpu without AMD graphics, this machine's display driver kept" \
+  vsudo "m=\$(basename \$(readlink -f /sys/class/drm/card0/device/driver/module)); l=\$(lsinitramfs /boot/initrd.img-\$(uname -r)); \
+    echo \"\$l\" | grep -q \"/\$m.ko\" && { grep -qs '^0x1002' /sys/class/drm/card*/device/vendor || ! echo \"\$l\" | grep -q '/amdgpu.ko'; }"
 # UEFI: Debian's shim and signed GRUB in /EFI/debian, as Secure Boot needs
 if vssh "test -d /sys/firmware/efi"; then
   check "UEFI: shim and GRUB in /EFI/debian, no other EFI directory of ours" \
