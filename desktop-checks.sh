@@ -358,6 +358,49 @@ if [ -n "$DOCK_ICON" ] && [ -n "$EDW" ]; then
     vx "! xprop -id $EDW _NET_WM_STATE | grep -q HIDDEN"
   shot dock-app-back
 fi
+# with the overview open, a click on the dock or the top panel does its
+# work and closes the overview (cocon patch 0047)
+dash_open() { vx "xdotool search --onlyvisible --name '^Cocon Dash\$'" >/dev/null 2>&1; }
+overview_open() { vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2; dash_open || fail "the overview opens before: $1"; }
+# the window $1 (a search of xdotool) is shown and has the focus
+win_active() { vx "for w in \$(xdotool search --onlyvisible $1); do [ \$w = \$(xdotool getactivewindow) ] && exit 0; done; exit 1"; }
+SW="$(vx "xdotool getdisplaygeometry" 2>/dev/null | cut -d' ' -f1)"; SW="${SW:-1280}"
+if [ -n "$DOCK_ICON" ] && [ -n "$EDW" ]; then
+  # the focused app too: brought up, not minimized
+  vx "xdotool windowactivate --sync $EDW" >/dev/null 2>&1
+  overview_open "dock, running app"
+  vx "xdotool mousemove $DOCK_ICON click 1" >/dev/null 2>&1; sleep 1.5
+  shot overview-dock-running
+  check "overview: a dock click on a running app closes it" eval '! dash_open'
+  check "overview: that app's window has the focus" win_active "--name 'Text Editor'"
+  vx "wmctrl -s 1" >/dev/null 2>&1; sleep 1
+  overview_open "dock, app on another desktop"
+  vx "xdotool mousemove $DOCK_ICON click 1" >/dev/null 2>&1; sleep 1.5
+  check "overview: a dock click on an app of another desktop closes it" eval '! dash_open'
+  check "overview: that desktop and window are shown" \
+    eval '[ "$(vx "xdotool get_desktop")" = 0 ] && win_active "--name '"'Text Editor'"'"'
+fi
+# Terminal, the third favorite, not running
+vx "pkill -x xfce4-terminal" >/dev/null 2>&1; sleep 1
+overview_open "dock, app not running"
+vx "xdotool mousemove 25 143 click 1" >/dev/null 2>&1; sleep 0.7
+check "overview: a dock click on an app that is not running closes it" eval '! dash_open'
+check "overview: the app opens" wait_for 15 win_active "--class xfce4-terminal"
+vx "pkill -x xfce4-terminal" >/dev/null 2>&1; sleep 1
+# the popups stay: the closing overview must not take their focus away
+panel_click() { # X NAME WINDOW
+  overview_open "$2"
+  vx "xdotool mousemove $1 14 click 1" >/dev/null 2>&1; sleep 2.5
+  shot "overview-panel-${2// /-}"
+  check "overview: a click on $2 closes it" eval '! dash_open'
+  check "overview: $2 opens and stays open" win_active "$3"
+}
+panel_click $((SW - 88)) "quick settings" "--classname cocon-ctrl"
+vx "cocon-ctrl --hide" >/dev/null 2>&1; sleep 1
+panel_click $((SW / 2)) "the clock" "--name '^Cocon Calendar\$'"
+vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
+panel_click $((SW - 27)) "the power button" "--name '^Leave\$'"
+vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
 vx "pkill -x cocon-edit; xdotool mousemove 640 400" >/dev/null 2>&1; sleep 1
 
 # the theme's icons and Adwaita's symbolic ones are SVG files
@@ -659,6 +702,45 @@ if [ -n "$TP" ]; then
   swipe 3 0 300
   if wait_for 5 eval '! dash_up'; then pass "three fingers down: the dash closes"
   else fail "three fingers down: the dash closes"; fi
+
+  # left and right in the overview: it stays open and shows the windows of
+  # the other desktop (cocon patch 0046). A white Text Editor on desktop 0
+  # only: the middle of the screen is bright there, dark on desktop 1.
+  mid() { shot "$1"; python3 -c "
+from PIL import Image, ImageStat
+im = Image.open('$OUT/$1.png').convert('L'); w, h = im.size
+print(int(ImageStat.Stat(im.crop((int(w * .42), int(h * .4), int(w * .62), int(h * .65)))).mean[0]))"; }
+  ov_is() { # NAME SHOT DESKTOP bright|dark
+    local m; m="$(mid "$2" | tail -1)"
+    local got="desktop $(desk), brightness $m"
+    if dash_up && [ "$(desk)" = "$3" ] &&
+       if [ "$4" = bright ]; then [ "$m" -gt 120 ]; else [ "$m" -lt 90 ]; fi; then pass "$1" "$got"
+    else fail "$1" "$got, $(dash_up && echo open || echo closed)"; fi
+  }
+  vx "for w in \$(wmctrl -l | awk '\$2 >= 0 {print \$1}'); do wmctrl -ic \$w; done; (nohup cocon-edit >/dev/null 2>&1 &)" >/dev/null 2>&1
+  wait_for 15 vx "xdotool search --onlyvisible --name 'Text Editor'"; sleep 1
+  vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2
+  ov_is "overview: the window of the first desktop" 17a-overview-desktop-1 0 bright
+  swipe 3 -400 0
+  ov_is "overview: three fingers left, it stays and shows the next desktop" 17b-overview-desktop-2 1 dark
+  swipe 3 400 0
+  ov_is "overview: three fingers right, back to the first desktop's window" 17c-overview-back 0 bright
+  swipe 3 400 0
+  ov_is "overview: three fingers right on the first desktop, nothing changes" 17d-overview-first 0 bright
+  # quick swipes: the last desktop counts
+  vssh "printf 'swipe 3 -400 0 6\nswipe 3 -400 0 6\nswipe 3 400 0 6\nswipe 3 400 0 6\n' > /tmp/vtp.fifo"; sleep 3
+  ov_is "overview: quick swipes there and back" 17e-overview-quick 0 bright
+  # typing still goes to the search, not to a window of that desktop
+  swipe 3 -400 0; swipe 3 400 0
+  vx "xdotool type --delay 60 terminal" >/dev/null 2>&1; sleep 1.5
+  shot 17f-overview-typing
+  if vx "[ \"\$(xdotool getactivewindow)\" = \"\$(xdotool search --onlyvisible --name '^Cocon Dash\$')\" ]"; then
+    pass "overview: the keyboard focus stays in the dash after a swipe"
+  else fail "overview: the keyboard focus stays in the dash after a swipe"; fi
+  vx "pkill -x xfce4-terminal; xdotool key Return" >/dev/null 2>&1
+  check "overview: typing after a swipe searches the applications" \
+    wait_for 15 vx "pgrep -x xfce4-terminal"
+  vx "pkill -x xfce4-terminal; pkill -x cocon-edit; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 fi
 vssh "echo quit > /tmp/vtp.fifo" >/dev/null 2>&1
 
