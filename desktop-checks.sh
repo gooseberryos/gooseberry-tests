@@ -703,6 +703,43 @@ if [ -n "$TP" ]; then
   if wait_for 5 eval '! dash_up'; then pass "three fingers down: the dash closes"
   else fail "three fingers down: the dash closes"; fi
 
+  # between the overview and the app grid the dash follows the fingers
+  # (cocon patch 0049). _COCON_DASH: 1 the overview, 2 the app grid, none
+  # when closed. "swipe N DX DY STEPS": 12 ms a step.
+  dash_page() { vx "xprop -root _COCON_DASH" 2>/dev/null | awk -F', ' '{print ($2 == "" ? 0 : $2)}'; }
+  page_is() { # NAME PAGE
+    local p; p="$(dash_page)"
+    if [ "$p" = "$2" ]; then pass "$1"; else fail "$1" "page $p, not $2"; fi
+  }
+  swipe_during() { # DY COMMAND: a slow swipe, COMMAND 0.8 s after its start
+    vx "echo 'swipe 3 0 $1 120' > /tmp/vtp.fifo; sleep 0.8; $2; sleep 2" >/dev/null 2>&1
+  }
+  vx "cocon-dash --overview" >/dev/null 2>&1; sleep 1.5
+  shot 17g-follow-overview
+  vssh "echo 'swipe 3 0 -300 250' > /tmp/vtp.fifo"; sleep 1.6
+  shot 17h-follow-middle; sleep 2.5
+  shot 17i-follow-grid
+  if r="$(python3 - "$OUT" <<'PY'
+import sys
+from PIL import Image, ImageChops, ImageStat
+a, m, b = [Image.open('%s/%s.png' % (sys.argv[1], n)).convert('L') for n in
+           ('17g-follow-overview', '17h-follow-middle', '17i-follow-grid')]
+d = [ImageStat.Stat(ImageChops.difference(m, x)).mean[0] for x in (a, b)]
+print('differs by %.1f from the overview, %.1f from the grid' % tuple(d))
+sys.exit(0 if min(d) > 0.5 else 1)
+PY
+)"; then pass "follow: during a swipe up the pages are on their way" "$r"
+  else fail "follow: during a swipe up the pages are on their way" "$r"; fi
+  page_is "follow: three fingers up in the overview: the app grid" 2
+  swipe 3 0 "90 120"; page_is "follow: a short slow swipe down goes back to the grid" 2
+  swipe 3 0 300; page_is "follow: three fingers down in the grid: the overview" 1
+  swipe 3 0 "-90 120"; page_is "follow: a short slow swipe up goes back to the overview" 1
+  swipe 3 0 "-110 5"; page_is "follow: a quick flick up finishes" 2
+  swipe 3 0 300
+  swipe_during -300 "xdotool type term"; page_is "follow: typing during a swipe searches" 2
+  swipe 3 0 300; page_is "follow: down from a search: the overview" 1
+  swipe_during -300 "xdotool key Escape"; page_is "follow: Escape during a swipe closes" 0
+
   # left and right in the overview: it stays open and shows the windows of
   # the other desktop (cocon patch 0046). A white Text Editor on desktop 0
   # only: the middle of the screen is bright there, dark on desktop 1.
