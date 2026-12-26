@@ -1077,12 +1077,7 @@ check "Wi-Fi: the connection is saved, readable by root only" \
 check "Wi-Fi: NetworkManager reports the network in use and its signal (what the row shows)" \
   vx "xdotool search --classname cocon-ctrl >/dev/null && nmcli -t -f ACTIVE,SSID,SIGNAL device wifi list --rescan no | grep -q '^yes:$WIFI_SSID:'"
 vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
-# the list may still be redrawn after the join: one more click if the
-# first was lost (screenshot kept to see why)
-if ! wait_for 6 vssh "nmcli radio wifi | grep -qx disabled"; then
-  shot wifi-switch-missed
-  vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
-fi
+# one click each way, no second try: the switch lost some (cocon patch 0054)
 check "Wi-Fi: the switch turns the radio off" wait_for 10 vssh "nmcli radio wifi | grep -qx disabled"
 vx "xdotool mousemove $((CX + QS_TOGGLE_X)) $((CY + QS_PILL_Y)) click 1" >/dev/null 2>&1
 check "Wi-Fi: on again, the saved network is joined without a password" \
