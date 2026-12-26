@@ -252,15 +252,17 @@ shot super-a
 # both pages are on the dimmed wallpaper (patch 0030); the root property
 # tells them apart: 1 the overview, 2 the app grid
 dash_page() { vx "xprop -root _COCON_DASH | grep -q ', $1\$'"; }
-# no category list by default (patch 0050): nothing where its "All" pill was
+# no category list by default (patch 0050): nothing where its "All" pill was.
+# Only the pill's left end is measured: the first app icon of the grid without
+# categories sits where the middle of the pill was
 pill() { python3 -c "
 import sys
 from PIL import Image, ImageStat
 im = Image.open('$OUT/$1.png').convert('L')
 w, h = im.size
 m = lambda b: ImageStat.Stat(im.crop(b)).mean[0]
-pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215)))
-side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215)))
+pill = m((int(w * .063), int(h * .185), int(w * .095), int(h * .215)))
+side = m((int(w * .043), int(h * .185), int(w * .055), int(h * .215)))
 print('pill %.1f beside %.1f' % (pill, side))
 sys.exit(0 if pill - side > 5 else 1)"; }
 check "Super+A opens the app grid" dash_page 2
