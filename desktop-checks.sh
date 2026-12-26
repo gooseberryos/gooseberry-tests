@@ -730,6 +730,36 @@ print(int(ImageStat.Stat(im.crop((int(w * .42), int(h * .4), int(w * .62), int(h
   # quick swipes: the last desktop counts
   vssh "printf 'swipe 3 -400 0 6\nswipe 3 -400 0 6\nswipe 3 400 0 6\nswipe 3 400 0 6\n' > /tmp/vtp.fifo"; sleep 3
   ov_is "overview: quick swipes there and back" 17e-overview-quick 0 bright
+  # the search field's hint stays, steady, while the desktop changes and
+  # when the overview opens (cocon patch 0048). The crop starts right of the
+  # blinking text cursor.
+  steady_hint() { # NAME DIR COMMAND: record the field while COMMAND runs
+    python3 "$HERE/record.py" "$QMP_SOCK" "$OUT/$2" 3 12 >/dev/null 2>&1 & local rec=$!
+    sleep 0.4; eval "$3"; wait $rec
+    local r; if r="$(python3 - "$OUT/$2" <<'PY'
+import glob, sys
+from PIL import Image, ImageChops, ImageStat
+ims = [Image.open(f).convert('L').crop((200, 78, 440, 108)) for f in sorted(glob.glob(sys.argv[1] + '/*.ppm'))]
+# text: bright pixels on the dark field. The hint must be there at the end,
+# and in every frame from the first one that shows it (before that: the
+# windows under an overview that is still opening)
+ink = [sum(1 for p in im.getdata() if p > 110) for im in ims]
+last = ink[-1]
+if not 150 < last < 1500:
+    sys.exit('no hint at the end, %d bright pixels' % last)
+first = next(i for i, n in enumerate(ink) if abs(n - last) <= last * .1)
+rest = ink[first:]
+print('%d frames, %d to %d bright pixels' % (len(rest), min(rest), max(rest)))
+sys.exit(0 if len(rest) > 5 and all(abs(n - last) <= last * .1 for n in rest) else 1)
+PY
+)"; then pass "$1" "$r"; else fail "$1" "$r"; fi
+    rm -rf "${OUT:?}/$2"
+  }
+  steady_hint "overview: the search hint stays while the desktop changes" hint-swipe \
+    'vssh "echo \"swipe 3 -400 0\" > /tmp/vtp.fifo"'
+  vx "cocon-dash --hide; wmctrl -s 0" >/dev/null 2>&1; sleep 1
+  steady_hint "overview: the search hint stays after opening" hint-open \
+    'vx "cocon-dash --overview" >/dev/null 2>&1'
   # typing still goes to the search, not to a window of that desktop
   swipe 3 -400 0; swipe 3 400 0
   vx "xdotool type --delay 60 terminal" >/dev/null 2>&1; sleep 1.5
