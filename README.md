@@ -147,7 +147,8 @@ seconds after login and takes `SAMPLES` memory samples. It writes
 disk added, biggest processes) and a screenshot per desktop to
 `$WORK/bench-<date>/`. Desktops: `gooseberry` (Cocon and the Gooseberry
 packages, as users install them), `gnome` (`gnome-core`, GNOME on
-Wayland), `cocon`, `lxqt`, `lxqt-core`.
+Wayland), `kde` (`kde-plasma-desktop`, Plasma on Wayland), `xfce`
+(`xfce4`), `cocon`, `lxqt`, `lxqt-core`.
 
 `fm-bench.sh` boots one Gooseberry VM, installs the file managers
 (Cocon Files, Thunar, PCManFM, PCManFM-Qt, Caja, Nemo, Nautilus,

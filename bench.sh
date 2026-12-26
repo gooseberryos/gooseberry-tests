@@ -12,6 +12,9 @@
 #              with their recommended packages
 #   gnome      "gnome-core" with its recommended packages (GNOME on
 #              Wayland, started by LightDM like the others)
+#   kde        "kde-plasma-desktop" with its recommended packages (Plasma on
+#              Wayland, its default session)
+#   xfce       "xfce4" with its recommended packages
 #   cocon      the Cocon .deb (newest ../cocon/dist/cocon_*_amd64.deb or
 #              $DEB), with its recommended packages
 #   lxqt       the "lxqt" metapackage with its recommended packages
@@ -25,9 +28,10 @@
 #   SETTLE=90                     seconds of idle after login before measuring
 #   SAMPLES=5 INTERVAL=10         memory samples, seconds apart (median kept)
 #   GUI=1                         show the VM screen while it runs
-#   WELCOME=done                  gooseberry: the Welcome tour already seen,
-#                                 as on every login after the first
-#                                 (WELCOME=open measures the first login)
+#   WELCOME=done                  gooseberry, gnome, kde: the welcome tour
+#                                 already seen; lxqt: Openbox already chosen
+#                                 as window manager, as on every login after
+#                                 the first (WELCOME=open: the first login)
 #
 # Needs: qemu-system-x86_64, qemu-img, /dev/kvm, python3, ssh, curl. No root.
 set -uo pipefail
@@ -55,7 +59,7 @@ done
 for d in "${DESKTOPS[@]}"; do
   case "$d" in
     cocon|gooseberry) [ -f "$DEB" ] || { echo "No Cocon .deb found (set DEB=)"; exit 2; } ;;
-    lxqt|lxqt-core|gnome) ;;
+    lxqt|lxqt-core|gnome|kde|xfce) ;;
     *) echo "Unknown desktop: $d"; exit 2 ;;
   esac
 done
@@ -181,6 +185,12 @@ EOF
     gnome)
       PKGS="gnome-core"; SESSION=gnome; PANEL=gnome-shell
       echo "package gnome-core (with recommends)" > "$D/info.txt" ;;
+    kde)
+      PKGS="kde-plasma-desktop"; SESSION=plasma; PANEL=plasmashell
+      echo "package kde-plasma-desktop (with recommends)" > "$D/info.txt" ;;
+    xfce)
+      PKGS="xfce4"; SESSION=xfce; PANEL=xfce4-panel
+      echo "package xfce4 (with recommends)" > "$D/info.txt" ;;
     lxqt)
       PKGS="lxqt"; SESSION=lxqt; PANEL=lxqt-panel
       echo "package lxqt (with recommends)" > "$D/info.txt" ;;
@@ -219,13 +229,29 @@ EOF
     vssh "mkdir -p ~/.config/gooseberry && touch ~/.config/gooseberry/welcome-done" >/dev/null 2>&1
     echo "welcome done (tour already seen)" >> "$D/info.txt"
   fi
+  if [ "$desk" = kde ] && [ "$WELCOME" = done ]; then
+    vssh "mkdir -p ~/.config && printf '[General]\nLastSeenVersion=99.0.0\n' > ~/.config/plasma-welcomerc" >/dev/null 2>&1
+    echo "welcome done (tour already seen)" >> "$D/info.txt"
+  fi
+  if [ "$desk" = gnome ] && [ "$WELCOME" = done ]; then
+    vssh "dbus-run-session -- sh -c \"gsettings set org.gnome.shell welcome-dialog-last-shown-version '99.0'; sleep 1\"" >/dev/null 2>&1
+    echo "welcome $(vssh "dbus-run-session -- gsettings get org.gnome.shell welcome-dialog-last-shown-version" 2>/dev/null) (tour already seen)" >> "$D/info.txt"
+  fi
+  # the lxqt package brings xfwm4 next to Openbox
+  case "$desk" in lxqt*) if [ "$WELCOME" = done ]; then
+    vssh "mkdir -p ~/.config/lxqt && printf '[General]\n__userfile__=true\nwindow_manager=openbox\n' > ~/.config/lxqt/session.conf" >/dev/null 2>&1
+    echo "welcome done (window manager set to openbox)" >> "$D/info.txt"
+  fi ;; esac
   log "$desk: rebooting into the session"
   vsudo "systemctl reboot" >/dev/null 2>&1
   sleep 10
   wait_for 240 vssh true || { log "$desk: no ssh after reboot"; stop_vm; return 1; }
   if ! wait_for 120 vssh "pgrep -u $USER_NAME -x $PANEL"; then
     log "$desk: $PANEL not running after autologin"
-    vsudo "journalctl -b --no-pager | tail -200" > "$D/journal.txt" 2>&1
+    qmp screendump "$D/failed.png" >/dev/null 2>&1
+    vsudo "ps -eo pid,user,args" > "$D/ps.txt" 2>&1
+    vsudo "journalctl -b --no-pager | grep -vE 'sshd|systemd-logind|session-[0-9]+[.]scope' | tail -400
+      cat /home/$USER_NAME/.xsession-errors" > "$D/journal.txt" 2>&1
     stop_vm; return 1
   fi
   log "$desk: session up, idle for $SETTLE s"
@@ -286,7 +312,7 @@ for d in desks:
     rows.append((d, med))
     tops[d] = sorted(((int(statistics.median(v)) // 1024, k) for k, v in procs.items()), reverse=True)[:12]
 print("# Idle desktop benchmark\n")
-print("Fresh Debian 13 VM per desktop, %s MiB RAM, %s CPUs, LightDM autologin, Openbox," % (os.environ.get("MEM", "2048"), os.environ.get("CPUS", "2")))
+print("Fresh Debian 13 VM per desktop, %s MiB RAM, %s CPUs, LightDM autologin," % (os.environ.get("MEM", "2048"), os.environ.get("CPUS", "2")))
 print("idle %s s after login, median of the samples.\n" % os.environ.get("SETTLE", "90"))
 print("| Desktop | RAM used (MiB) | Session PSS (MiB) | Xorg PSS (MiB) | Session processes | All processes | Disk added (MiB) |")
 print("|---|---|---|---|---|---|---|")
