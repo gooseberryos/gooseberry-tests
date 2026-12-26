@@ -838,24 +838,22 @@ check "Software Update is in the app menu" \
   vssh "desktop-file-validate /usr/share/applications/gooseberry-software-update.desktop"
 if [ "$(vssh "grep -c 'packages can be updated' /tmp/notify.log")" = 1 ]; then pass "update-check: the same count is not told twice"
 else fail "update-check: the same count is not told twice"; fi
-# a click on the popup opens Software Update (the terminal asks for the
-# password; closed without answering)
+# a click on the popup opens Software Update (patch 0044 of cocon-panel)
 vx "rm -rf ~/.local/state/gooseberry; GOOSEBERRY_UPDATES=4 /usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
 sleep 1
 vx "xdotool mousemove $((ROOT_W - 300)) 60 click 1" >/dev/null 2>&1
-if wait_for 10 vx "xdotool search --onlyvisible --name 'Updating Gooseberry OS'"; then
+if wait_for 10 vx "xdotool search --onlyvisible --name '^Software Update\$'"; then
   pass "a click on the update notification opens Software Update"
 else fail "a click on the update notification opens Software Update"; fi
 shot 15-software-update
-vx "wmctrl -c 'Updating Gooseberry OS'; xdotool mousemove 640 400" >/dev/null 2>&1; sleep 1
+vx "wmctrl -c 'Software Update'; xdotool mousemove 640 400" >/dev/null 2>&1; sleep 1
 check "update-check service runs with the real apt count" \
   vx "systemctl --user start gooseberry-update-check.service && [ \"\$(systemctl --user show -p Result --value gooseberry-update-check.service)\" = success ]"
 
 # ---------- updates reach the user ----------
 # The real path, without GOOSEBERRY_UPDATES: apt-daily.timer refreshes the
-# lists (20gooseberry-periodic), the notifier counts the upgrade, "Install
-# Updates" installs it. A local repository serves version 2 of a probe
-# package whose version 1 is installed.
+# lists (20gooseberry-periodic), the notifier counts the upgrade, Software
+# Update installs it.
 log "Updates from a repository"
 # apt's own timers (apt-daily, unattended-upgrades) may hold the dpkg lock
 # right now: the probe and keyring steps call dpkg directly, so wait
@@ -874,46 +872,117 @@ else
   check "a source pointing at another repository is kept ($APT_REPO)" \
     vssh "grep -qF '$APT_REPO' /etc/apt/sources.list.d/gooseberry.sources"
 fi
+# Software Update lists what waits and installs what is ticked. Version 1
+# of four probe packages is installed, a local repository serves version 2;
+# gb-probe-app 2 needs gb-probe-lib 2 and the new gb-probe-new.
 vssh 'cat > /tmp/probe-repo.sh' <<'EOF2'
 set -e
 P=/var/tmp/gb-probe
 rm -rf $P; mkdir -p $P/repo
-for v in 1 2; do
-  mkdir -p $P/v$v/DEBIAN
-  printf 'Package: gooseberry-update-probe\nVersion: %s\nArchitecture: all\nMaintainer: Gooseberry tests <tests@localhost>\nDescription: update path test\n' $v > $P/v$v/DEBIAN/control
-  dpkg-deb -b $P/v$v $P/probe_$v.deb >/dev/null
-done
-dpkg -i $P/probe_1.deb >/dev/null
-cp $P/probe_2.deb $P/repo/
+pkg() { # NAME VERSION [DEPENDS]
+  mkdir -p $P/$1-$2/DEBIAN
+  { printf 'Package: %s\nVersion: %s\nArchitecture: all\n' $1 $2
+    [ -z "${3:-}" ] || echo "Depends: $3"
+    printf 'Maintainer: Gooseberry tests <tests@localhost>\nDescription: update path test %s\n' $1; } > $P/$1-$2/DEBIAN/control
+  dpkg-deb -b $P/$1-$2 $P/$1_$2.deb >/dev/null
+}
+for v in 1 2; do pkg gb-probe-one $v; pkg gb-probe-two $v; pkg gb-probe-lib $v; done
+pkg gb-probe-new 2
+pkg gb-probe-app 1 gb-probe-lib
+pkg gb-probe-app 2 "gb-probe-lib (>= 2), gb-probe-new"
+dpkg -i $P/*_1.deb >/dev/null
+apt-mark auto gb-probe-one gb-probe-lib >/dev/null
+apt-mark manual gb-probe-two gb-probe-app >/dev/null
+cp $P/*_2.deb $P/repo/
 cd $P/repo
-{ dpkg-deb -f probe_2.deb; echo "Filename: ./probe_2.deb"; echo "Size: $(stat -c%s probe_2.deb)"
-  echo "SHA256: $(sha256sum probe_2.deb | cut -d' ' -f1)"; echo; } > Packages
+for f in *.deb; do dpkg-deb -f $f; echo "Filename: ./$f"; echo "Size: $(stat -c%s $f)"
+  echo "SHA256: $(sha256sum $f | cut -d' ' -f1)"; echo; done > Packages
 { echo "Date: $(date -Ru)"; echo "SHA256:"; echo " $(sha256sum Packages | cut -d' ' -f1) $(stat -c%s Packages) Packages"; } > Release
 printf 'Types: deb\nURIs: file:%s/repo\nSuites: ./\nTrusted: yes\n' $P > /etc/apt/sources.list.d/gb-probe.sources
 # as if a day had passed since the last refresh
 rm -f /var/lib/apt/periodic/update-stamp
 EOF2
+SU=/usr/libexec/gooseberry/software-update
+pv() { vssh "dpkg-query -W -f '\${Version}' $1 2>/dev/null"; }
+probes() { echo "one $(pv gb-probe-one), two $(pv gb-probe-two), app $(pv gb-probe-app), lib $(pv gb-probe-lib), new $(pv gb-probe-new)"; }
+su_log() { vssh "cat /tmp/su.log 2>/dev/null"; }
+# apart from the command that starts it: pkill -f would match that too
+su_stop() { vssh "pkill -f '[g]ooseberry/software-update'"; sleep 0.5; }
+su_open() { # OPTIONS: a new window, its messages in /tmp/su.log
+  su_stop
+  vx "rm -f /tmp/su.log; (nohup systemd-run --user --scope --quiet $SU --debug $* >/dev/null 2>/tmp/su.log </dev/null &)" >/dev/null 2>&1
+  wait_for 20 eval 'su_log | grep -qE "selected|up to date"'; sleep 1
+}
+su_card() { vx "xdotool search --onlyvisible --classname cocon-polkit" >/dev/null 2>&1; }
+su_update() { vx "xdotool search --onlyvisible --name '^Software Update\$' windowactivate --sync; xdotool key alt+u" >/dev/null 2>&1; }
+su_windows() { vx "xdotool search --onlyvisible --name '^Software Update\$' | wc -l" 2>/dev/null; }
+is_eq() { if [ "$2" = "$3" ]; then pass "$1" "$2"; else fail "$1" "got: $2; want: $3"; fi; }
 if vsudo "sh /tmp/probe-repo.sh" >>"$OUT/run.log" 2>&1; then
   vsudo "systemctl start apt-daily.service" >>"$OUT/run.log" 2>&1
   check "apt-daily.service refreshes the lists: the new version is seen" \
-    vssh "apt-cache policy gooseberry-update-probe | grep -q 'Candidate: 2'"
+    vssh "apt-cache policy gb-probe-one | grep -q 'Candidate: 2'"
   vx "rm -rf ~/.local/state/gooseberry"
-  n=$(vssh "LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst '")
-  if [ "${n:-0}" = 1 ]; then want="1 package can be updated"; else want="$n packages can be updated"; fi
+  inst() { vssh "LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst [^ ]* \\['"; }
+  n=$(inst)
   vx "/usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1
-  if wait_for 10 vssh "grep -qF '$want' /tmp/notify.log"; then pass "update-check with the real apt count: \"$want\""
-  else fail "update-check with the real apt count: \"$want\""; fi
-  # Install Updates: sudo without a password for this one run
-  vsudo "echo '$USER_NAME ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-gb-update-test && chmod 440 /etc/sudoers.d/zz-gb-update-test" >/dev/null 2>&1
-  vx "echo | /usr/libexec/gooseberry/install-updates" >"$OUT/install-updates.log" 2>&1
-  vsudo "rm -f /etc/sudoers.d/zz-gb-update-test" >/dev/null 2>&1
-  check "Install Updates reports success" grep -q 'Gooseberry OS is up to date' "$OUT/install-updates.log"
-  check "Install Updates installs the new version" \
-    vssh "dpkg-query -W -f '\${Version}' gooseberry-update-probe | grep -qx 2"
-  check "after Install Updates nothing is left to update" \
-    vssh "[ \"\$(LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst ')\" = 0 ]"
+  if wait_for 10 vssh "grep -qF '$n packages can be updated' /tmp/notify.log"; then pass "update-check with the real apt count: \"$n packages can be updated\""
+  else fail "update-check with the real apt count: \"$n packages can be updated\""; fi
+
+  su_stop
+  vx "(gtk-launch gooseberry-software-update; sleep 3; gtk-launch gooseberry-software-update) >/dev/null 2>&1 </dev/null; sleep 1" >/dev/null 2>&1
+  is_eq "Software Update: launched twice, one window" "$(su_windows)" 1
+  shot 15b-software-update-all
+  # everything but gb-probe-two; gb-probe-lib unticked, but needed by the app
+  su_open --skip gb-probe-two --skip gb-probe-lib
+  shot 15c-software-update-chosen
+  L="$(su_log)"
+  is_eq "Software Update lists as many updates as the notification says" "$(grep -c ' available ' <<<"$L")" "$n"
+  check "Software Update shows the installed and the new version" grep -q 'available gb-probe-one 1 2 ' <<<"$L"
+  if grep 'selected' <<<"$L" | tail -1 | grep -qE 'also .*gb-probe-lib.*gb-probe-new'; then pass "Software Update names what the selection needs"
+  else fail "Software Update names what the selection needs" "$(grep selected <<<"$L")"; fi
+  if su_card; then fail "Software Update: no password for the list"; else pass "Software Update: no password for the list"; fi
+
+  marks="$(vssh 'apt-mark showauto gb-probe-one gb-probe-two gb-probe-app gb-probe-lib' | tr '\n' ' ')"
+  su_update
+  if wait_for 15 su_card; then pass "Update asks for the password"; else fail "Update asks for the password"; fi
+  sleep 1; shot 15d-software-update-password
+  qmp key esc
+  wait_for 15 eval 'su_log | grep -q "finished 126"'
+  is_eq "Software Update: a cancelled password changes nothing" "$(probes)" "one 1, two 1, app 1, lib 1, new "
+  sleep 2; su_update; wait_for 15 su_card; sleep 1
+  qmp type "$USER_PASS\\n"
+  sleep 1.5; shot 15e-software-update-running
+  vx "wmctrl -c 'Software Update'" >/dev/null 2>&1    # refused while it installs
+  wait_for 300 eval 'su_log | grep -q "finished 0"'; sleep 3
+  shot 15f-software-update-done
+  is_eq "Software Update installs what is ticked and what that needs, not the rest" "$(probes)" "one 2, two 1, app 2, lib 2, new 2"
+  is_eq "Software Update cannot be closed while it installs" "$(su_windows)" 1
+  is_eq "Software Update keeps the automatic marks" \
+    "$(vssh 'apt-mark showauto gb-probe-one gb-probe-two gb-probe-app gb-probe-lib' | tr '\n' ' ')" "$marks"
+  is_eq "a package left out is still offered" "$(inst)" 1
+  before="$(vssh "grep -c 'can be updated' /tmp/notify.log")"
+  vx "/usr/libexec/gooseberry/update-check" >>"$OUT/run.log" 2>&1; sleep 1
+  is_eq "a package left out is not notified again" "$(vssh "grep -c 'can be updated' /tmp/notify.log")" "$before"
+
+  UH=/usr/libexec/gooseberry/update-helper
+  helper_refuses() { ! vsudo "$UH install $1" >/tmp/uh.$$ 2>&1 && grep -q "^error .*$2" /tmp/uh.$$; }
+  check "update-helper refuses a package without an update" helper_refuses bash "not an available update"
+  check "update-helper refuses an unknown package" helper_refuses no-such-package "not an available update"
+  check "update-helper refuses an option" helper_refuses "--reinstall gb-probe-two" "not a package name"
+  rm -f /tmp/uh.$$
+  is_eq "update-helper changed nothing when it refused" "$(pv gb-probe-two)" 1
+
+  # ticked in a new window; the password may still be remembered
+  su_open; su_update; sleep 3
+  if su_card; then qmp type "$USER_PASS\\n"; fi
+  wait_for 120 eval 'su_log | grep -q "up to date"'; sleep 1
+  shot 15g-software-update-none
+  is_eq "Software Update: the rest installs next time" "$(pv gb-probe-two), $(inst) left" "2, 0 left"
+  check "Software Update says the system is up to date" grep -q "up to date" <<<"$(su_log)"
+  vx "wmctrl -c 'Software Update'" >/dev/null 2>&1; sleep 1.5
+  check "Software Update: nothing stays running after closing" vssh "! pgrep -f '[g]ooseberry/software-update'"
 else fail "probe repository set up (see run.log)"; fi
-vsudo "dpkg -P gooseberry-update-probe; rm -rf /var/tmp/gb-probe /etc/apt/sources.list.d/gb-probe.sources; apt-get -qq update" >>"$OUT/run.log" 2>&1
+vsudo "dpkg -P gb-probe-app gb-probe-one gb-probe-two gb-probe-lib gb-probe-new; rm -rf /var/tmp/gb-probe /etc/apt/sources.list.d/gb-probe.sources; apt-get -qq update" >>"$OUT/run.log" 2>&1
 
 # gooseberry-archive-keyring and a source written by hand (home page steps,
 # 0.5.x images): taken over without a prompt; one for another repository

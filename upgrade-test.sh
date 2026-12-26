@@ -57,7 +57,7 @@ log "Switching the source to $NEW_REPO"
 vsudo "sed -i 's#^URIs: .*#URIs: $NEW_REPO#' /etc/apt/sources.list.d/gooseberry.sources"
 check "apt update with the new repository (signature accepted)" \
   vsudo "apt-get update 2>&1 | tee /tmp/upd.log; ! grep -qE '^(W|E):' /tmp/upd.log"
-# what the update notification's Install Updates runs: no questions
+# what Software Update does with everything ticked: no questions
 log "Upgrading (apt-get full-upgrade)"
 vsudo "DEBIAN_FRONTEND=noninteractive apt-get -y full-upgrade" >"$OUT/apt.log" 2>&1
 check "full-upgrade succeeded" grep -q "^Setting up gooseberry-desktop (" "$OUT/apt.log"

@@ -85,6 +85,9 @@ APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the ap
 - zram swap active.
 - Update notifier: user timer enabled and active; a notification for a
   new update count, not twice for the same count; the service runs.
+- Software Update: opens from the notification and the launcher, lists real
+  updates from a local repository, installs only what is ticked and what
+  that needs, keeps the automatic marks; the root helper refuses the rest.
 
 ## Boot splash checks (`--desktop`)
 
