@@ -1312,6 +1312,26 @@ vx "xdotool key super+Down" >/dev/null 2>&1; sleep 1
 if [ "$(fgeo)" = "$G0" ]; then pass "Super+Down on a half: the size from before"; else fail "Super+Down on a half: the size from before" "$(fgeo) / $G0"; fi
 vx "xdotool key super+h" >/dev/null 2>&1; sleep 1
 check "Super+H minimizes the window" vx "xprop -id $TW WM_STATE | grep -q Iconic"
+# GNOME's keys (cocon patch 0053): the terminal is the dock's third app
+is_active() { vx "[ \"\$(xdotool getactivewindow)\" = $TW ]"; }
+desk_is() { vx "[ \"\$(wmctrl -d | awk '\$2==\"*\"{print \$1}')\" = $1 ]"; }
+vx "xdotool key super+3" >/dev/null 2>&1; sleep 1.5
+check "Super+3 brings the dock's third app up (the terminal)" is_active
+vx "xdotool key super+3" >/dev/null 2>&1; sleep 1.5
+check "Super+3 again does not minimize it" is_active
+vx "xdotool key super+shift+Next" >/dev/null 2>&1; sleep 1
+check "Super+Shift+Page Down takes the window to the next desktop" eval 'desk_is 1 && is_active'
+vx "xdotool key super+shift+Prior" >/dev/null 2>&1; sleep 1
+check "Super+Shift+Page Up takes it back" eval 'desk_is 0 && is_active'
+vx "xdotool key super+Next" >/dev/null 2>&1; sleep 1
+check "Super+Page Down goes to the next desktop" desk_is 1
+vx "xdotool key super+Prior" >/dev/null 2>&1; sleep 1
+check "Super+Page Up goes back" desk_is 0
+vx "xdotool key Print" >/dev/null 2>&1
+if wait_for 10 vx "xdotool search --onlyvisible --class cocon-shot"; then pass "Print opens the screenshot tool"
+else fail "Print opens the screenshot tool"; fi
+shot print-key
+vx "pkill -x cocon-shot" >/dev/null 2>&1; sleep 1
 vx "xdotool windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
 # drag by the title bar (xdotool moves the pointer like a mouse)
 drag_to() {
