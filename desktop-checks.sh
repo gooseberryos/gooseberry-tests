@@ -249,20 +249,21 @@ vx "pkill -x xfce4-terminal; cocon-dash --hide" >/dev/null 2>&1; sleep 1
 # Super+A: the app grid (Openbox key; Super alone is the overview)
 vx "cocon-dash --hide; xdotool key super+a" >/dev/null 2>&1; sleep 2
 shot super-a
-# both pages are on the dimmed wallpaper (patch 0030): the app grid is
-# told by its category list, the checked "All" pill lighter than the
-# wallpaper beside it, and the category labels below
-check "Super+A opens the app grid (categories, not the overview)" python3 -c "
+# both pages are on the dimmed wallpaper (patch 0030); the root property
+# tells them apart: 1 the overview, 2 the app grid
+dash_page() { vx "xprop -root _COCON_DASH | grep -q ', $1\$'"; }
+# no category list by default (patch 0050): nothing where its "All" pill was
+pill() { python3 -c "
 import sys
 from PIL import Image, ImageStat
-im = Image.open('$OUT/super-a.png').convert('L')
+im = Image.open('$OUT/$1.png').convert('L')
 w, h = im.size
-m = lambda b: ImageStat.Stat(im.crop(b))
-pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215))).mean[0]
-side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215))).mean[0]
-col = m((int(w * .055), int(h * .17), int(w * .18), int(h * .68))).stddev[0]
-print('pill %.1f beside %.1f column stddev %.1f' % (pill, side, col))
-sys.exit(0 if pill - side > 5 and col > 15 else 1)"
+m = lambda b: ImageStat.Stat(im.crop(b)).mean[0]
+pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215)))
+side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215)))
+print('pill %.1f beside %.1f' % (pill, side))
+sys.exit(0 if pill - side > 5 else 1)"; }
+check "Super+A opens the app grid" dash_page 2
 # Super+A again closes the app grid, as GNOME's
 vx "xdotool key super+a" >/dev/null 2>&1; sleep 2
 check "Super+A again closes the app grid" vx "! xdotool search --onlyvisible --name '^Cocon Dash\$'"
@@ -270,15 +271,15 @@ check "Super+A again closes the app grid" vx "! xdotool search --onlyvisible --n
 vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2
 vx "xdotool key super+a" >/dev/null 2>&1; sleep 2
 shot super-a-from-overview
-check "Super+A in the overview opens the app grid" python3 -c "
-import sys
-from PIL import Image, ImageStat
-im = Image.open('$OUT/super-a-from-overview.png').convert('L')
-w, h = im.size
-m = lambda b: ImageStat.Stat(im.crop(b))
-pill = m((int(w * .07), int(h * .185), int(w * .16), int(h * .215))).mean[0]
-side = m((int(w * .185), int(h * .185), int(w * .2), int(h * .215))).mean[0]
-sys.exit(0 if pill - side > 5 else 1)"
+check "Super+A in the overview opens the app grid" dash_page 2
+vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
+# Settings > Applications > Show categories (dash.conf)
+vx "mkdir -p ~/.config/cocon; printf '[grid]\ncategories=true\n' > ~/.config/cocon/dash.conf; cocon-dash --show" >/dev/null 2>&1; sleep 2
+shot app-grid-categories
+check "app grid: the category list shows when it is turned on" pill app-grid-categories
+vx "cocon-dash --hide; rm -f ~/.config/cocon/dash.conf; cocon-dash --show" >/dev/null 2>&1; sleep 2
+shot app-grid
+check "app grid: no category list by default" eval '! pill app-grid'
 vx "cocon-dash --hide" >/dev/null 2>&1; sleep 1
 
 # the dash covers the work area only (cocon patch 0028): the top panel
@@ -1309,6 +1310,9 @@ vx "xdotool key super+Down" >/dev/null 2>&1; sleep 1
 if ! maxed && is_half right; then pass "Super+Down on a window maximized from a half: the half again"; else fail "Super+Down on a window maximized from a half: the half again" "$(fgeo)"; fi
 vx "xdotool key super+Down" >/dev/null 2>&1; sleep 1
 if [ "$(fgeo)" = "$G0" ]; then pass "Super+Down on a half: the size from before"; else fail "Super+Down on a half: the size from before" "$(fgeo) / $G0"; fi
+vx "xdotool key super+h" >/dev/null 2>&1; sleep 1
+check "Super+H minimizes the window" vx "xprop -id $TW WM_STATE | grep -q Iconic"
+vx "xdotool windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
 # drag by the title bar (xdotool moves the pointer like a mouse)
 drag_to() {
   local x y w h; read -r x y w h <<<"$(fgeo)"
