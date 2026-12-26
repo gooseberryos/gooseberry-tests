@@ -1393,6 +1393,46 @@ vx "xdotool key super+Next" >/dev/null 2>&1; sleep 1
 check "Super+Page Down goes to the next desktop" desk_is 1
 vx "xdotool key super+Prior" >/dev/null 2>&1; sleep 1
 check "Super+Page Up goes back" desk_is 0
+# the window switcher (0.6.8): Alt+Tab and Super+Tab, a row of icons in the
+# colours of the theme
+in_session "cocon-edit /etc/hosts"
+wait_for 10 vx "xdotool search --onlyvisible --class cocon-edit"; sleep 1
+EW="$(vx "xdotool search --onlyvisible --class cocon-edit | tail -1" 2>/dev/null)"
+ed_active() { vx "[ -n '$EW' ] && [ \"\$(xdotool getactivewindow)\" = '$EW' ]"; }
+vx "xdotool windowactivate --sync $TW; sleep 0.5; xdotool windowactivate --sync $EW" >/dev/null 2>&1; sleep 1
+vx "xdotool key alt+Tab" >/dev/null 2>&1; sleep 1
+check "Alt+Tab goes to the window used before" is_active
+vx "xdotool key super+Tab" >/dev/null 2>&1; sleep 1
+check "Super+Tab does too" ed_active
+# NAME RRGGBB: the middle of the screen has the switcher's background with
+# the keys held, and not without them
+switcher_colour() { python3 - "$OUT/$1-before.png" "$OUT/$1.png" "$2" <<'PY'
+import sys
+from PIL import Image
+want = tuple(int(sys.argv[3][i:i + 2], 16) for i in (0, 2, 4))
+def part(f):
+    im = Image.open(f).convert('RGB'); w, h = im.size
+    px = list(im.crop((w // 2 - 150, h // 2 - 35, w // 2 + 150, h // 2 + 35)).getdata())
+    return sum(max(abs(a - b) for a, b in zip(p, want)) <= 2 for p in px) / len(px)
+before, now = part(sys.argv[1]), part(sys.argv[2])
+print('switcher background: %.2f before, %.2f now' % (before, now))
+sys.exit(0 if now > .4 and before < .2 else 1)
+PY
+}
+for m in light:Gooseberry:ebebed dark:Gooseberry-Dark:303133; do
+  IFS=: read -r mode theme colour <<<"$m"
+  vx "cocon-ctrl --theme $mode" >>"$OUT/run.log" 2>&1
+  wait_for 20 vx "xprop -root _OB_THEME | grep -q '\"$theme\"'"; sleep 2
+  vx "xdotool windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
+  shot switcher-$mode-before
+  vx "xdotool keydown alt key Tab" >/dev/null 2>&1; sleep 1.5
+  shot switcher-$mode
+  vx "xdotool keyup alt" >/dev/null 2>&1; sleep 1
+  check "the window switcher has the $mode theme's colours" switcher_colour switcher-$mode $colour
+  check "releasing Alt goes to the chosen window ($mode)" ed_active
+done
+vx "cocon-ctrl --theme mixed" >>"$OUT/run.log" 2>&1; sleep 3
+vx "pkill -x cocon-edit; xdotool windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
 vx "xdotool key Print" >/dev/null 2>&1
 if wait_for 10 vx "xdotool search --onlyvisible --class cocon-shot"; then pass "Print opens the screenshot tool"
 else fail "Print opens the screenshot tool"; fi
