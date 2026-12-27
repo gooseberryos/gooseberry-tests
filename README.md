@@ -85,6 +85,9 @@ APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the ap
 - zram swap active.
 - Update notifier: user timer enabled and active; a notification for a
   new update count, not twice for the same count; the service runs.
+- Desktop switcher: a swipe, a key or quick switches show one pop-up with
+  the pill on the right desktop, above the overview too, and it goes away;
+  Openbox's own box does not show, clicks go through, typing still searches
 - Software Update: opens from the notification and the launcher, lists real
   updates from a local repository, installs only what is ticked and what
   that needs, keeps the automatic marks; the root helper refuses the rest.

@@ -811,6 +811,70 @@ PY
   check "overview: typing after a swipe searches the applications" \
     wait_for 15 vx "pgrep -x xfce4-terminal"
   vx "pkill -x xfce4-terminal; pkill -x cocon-edit; cocon-dash --hide" >/dev/null 2>&1; sleep 1
+
+  # the desktop switcher (cocon patch 0055): one dot per desktop at the
+  # bottom of the screen for 0.9 s, the current one a pill
+  SW="Cocon Desktop Switcher"
+  sw_log() { # SHOT COMMAND: run COMMAND, a picture meanwhile; the pop-ups seen go to sw.log
+    vx "(for i in \$(seq 22); do xwininfo -root -tree | grep '$SW' || echo none; sleep 0.1; done) > /tmp/sw.log & sleep 0.2; $2; wait" >/dev/null 2>&1 & local job=$!
+    sleep 1; shot "$1"; wait $job
+    SWLOG="$(vssh "cat /tmp/sw.log" 2>/dev/null)"
+  }
+  sw_ids() { grep -o '0x[0-9a-f]*' <<<"$SWLOG" | sort -u | wc -l; }
+  sw_pill() { # SHOT: the desktop the pill is on (1 is the first), 0 without a pop-up
+    python3 - "$OUT/$1.png" "$(grep -m1 -o '[0-9]*x[0-9]*+[^ ]*  *+[0-9]*+[0-9]*' <<<"$SWLOG")" <<'PY'
+import re, sys
+from PIL import Image
+m = re.match(r'(\d+)x(\d+)\S*\s+\+(\d+)\+(\d+)', sys.argv[2])
+if not m: print(0); sys.exit()
+w, h, x, y = map(int, m.groups())
+im = Image.open(sys.argv[1]).convert('RGB')
+row = [im.getpixel((x + i, y + h // 2)) for i in range(w)]
+on = [i for i, p in enumerate(row) if max(p) - min(p) > 40]
+# a pill of 40 pixels in one piece; the dots are 24 apart
+print(round((sum(on) / len(on) - 43) / 24) + 1 if 34 <= len(on) <= 44 and on[-1] - on[0] < 44 else 0)
+PY
+  }
+  sw_is() { # NAME SHOT DESKTOP COMMAND: one pop-up with the pill there, gone at the end
+    sw_log "$2" "$4"; local p; p="$(sw_pill "$2")"
+    local got="pill $p, $(sw_ids) window(s), $(grep -c "$SW" <<<"$SWLOG") of 22 looks, at the end: $(tail -1 <<<"$SWLOG" | cut -c1-40)"
+    if [ "$p" = "$3" ] && [ "$(sw_ids)" = 1 ] && [ "$(tail -1 <<<"$SWLOG")" = none ] &&
+       [ "$(desk)" = $(($3 - 1)) ]; then pass "$1" "$got"; else fail "$1" "$got, desktop $(desk)"; fi
+  }
+  vx "cocon-dash --hide; pkill -x cocon-edit; wmctrl -s 0; xdotool mousemove 640 300" >/dev/null 2>&1; sleep 1.5
+  shot 17j-switcher-none
+  sw_is "desktop switcher: a swipe on the desktop shows it for a moment" 17k-switcher-desktop 2 "echo 'swipe 3 -400 0' > /tmp/vtp.fifo"
+  if r="$(python3 - "$OUT/17j-switcher-none.png" "$OUT/17k-switcher-desktop.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a, b = [Image.open(f).convert('L') for f in sys.argv[1:]]
+w, h = a.size
+box = (int(w * .3), int(h * .3), int(w * .7), int(h * .7))
+d = ImageChops.difference(a.crop(box), b.crop(box)).getextrema()[1]
+print('the middle differs by %d at most' % d)
+sys.exit(0 if d < 12 else 1)
+PY
+)"; then pass "desktop switcher: Openbox's own box does not show" "$r"
+  else fail "desktop switcher: Openbox's own box does not show" "$r"; fi
+  sw_is "desktop switcher: a key shows it" 17l-switcher-key 3 "xdotool key super+Next"
+  sw_is "desktop switcher: quick switches, one pop-up at the last desktop" 17m-switcher-quick 2 \
+    "wmctrl -s 0; sleep 0.15; wmctrl -s 3; sleep 0.15; wmctrl -s 1"
+  # a real click on the pop-up reaches the window below it
+  U="$(vx "wmctrl -s 0; sleep 1.5; (stdbuf -oL xev -geometry 500x300+400+480 -event button > /tmp/xev.log 2>&1 &); sleep 1.5; wmctrl -s 1; sleep 1.5; xdotool mousemove 640 723; wmctrl -s 0; sleep 0.4; xdotool click 1; xdotool search --name '$SW' | wc -l; sleep 0.3; grep -c ButtonPress /tmp/xev.log; pkill -x xev; xdotool mousemove 640 300" 2>/dev/null | tr '\n' ' ')"
+  if [ "$U" = "1 1 " ]; then pass "desktop switcher: a click goes through it"
+  else fail "desktop switcher: a click goes through it" "pop-ups, clicks below: $U"; fi
+  sleep 1.5
+  sw_log 17n-switcher-first "echo 'swipe 3 400 0' > /tmp/vtp.fifo"
+  if [ "$(sw_ids)" = 0 ] && [ -n "$SWLOG" ]; then pass "desktop switcher: not at the first desktop, where nothing changes"
+  else fail "desktop switcher: not at the first desktop, where nothing changes" "$(sw_ids) window(s)"; fi
+  vx "cocon-dash --overview" >/dev/null 2>&1; sleep 2
+  sw_is "desktop switcher: above the overview after a swipe" 17o-switcher-overview 2 "echo 'swipe 3 -400 0' > /tmp/vtp.fifo"
+  if dash_up; then pass "desktop switcher: the overview stays open"; else fail "desktop switcher: the overview stays open"; fi
+  # typing at once goes to the search: Return starts the terminal
+  vx "pkill -x xfce4-terminal; wmctrl -s 0; sleep 0.4; xdotool type --delay 40 terminal; sleep 1; xdotool key Return" >/dev/null 2>&1
+  check "desktop switcher: typing while it shows searches" wait_for 15 vx "pgrep -x xfce4-terminal"
+  vx "pkill -x xfce4-terminal" >/dev/null 2>&1
+  vx "cocon-dash --hide; wmctrl -s 0" >/dev/null 2>&1; sleep 1
 fi
 vssh "echo quit > /tmp/vtp.fifo" >/dev/null 2>&1
 
