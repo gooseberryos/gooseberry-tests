@@ -779,12 +779,39 @@ if wait_for 15 vssh "grep -qx 0 /tmp/lock.rc"; then pass "cocon-lock unlocks wit
 else fail "cocon-lock unlocks with the password"; fi
 
 # ---------- logout ----------
+# two keyboard layouts for the login screen, as Settings writes them (root)
+if [ "$DESKTOP" = 1 ]; then
+  vsudo "cp -p /etc/default/keyboard /tmp/keyboard.before; cocon-prefs --xkb-set us,in ,mal" >>"$OUT/run.log" 2>&1
+  check "login screen layouts: written to /etc/default/keyboard, the rest kept" \
+    vssh "grep -qx 'XKBLAYOUT=\"us,in\"' /etc/default/keyboard && grep -qx 'XKBVARIANT=\",mal\"' /etc/default/keyboard && grep -q '^XKBMODEL=' /etc/default/keyboard && grep -q '^BACKSPACE=' /etc/default/keyboard"
+  check "login screen layouts: only layout names are written" \
+    vsudo "! cocon-prefs --xkb-set 'us\"; x' '' 2>/dev/null && grep -qx 'XKBLAYOUT=\"us,in\"' /etc/default/keyboard"
+fi
 log "Logging out"
 vsudo "loginctl terminate-session $SESSION" >/dev/null 2>&1
 gone() { ! vssh "loginctl show-session $SESSION -p State 2>/dev/null | grep -q active"; }
 if wait_for 30 gone; then pass "logout ends the session"; else fail "logout ends the session"; fi
 if wait_for 40 vssh "pgrep -f 'cocon-dm --greeter'"; then pass "greeter back after logout"; else fail "greeter back after logout"; fi
 sleep 4; shot 10-greeter-after-logout
+if [ "$DESKTOP" = 1 ]; then
+  gkb() { vsudo "$GXA; xset -q" 2>/dev/null | grep -q 'Group 2: *on' && echo 2 || echo 1; }
+  check "login screen layouts: loaded without a restart" vsudo "$GXA; setxkbmap -print | grep -q 'us+in(mal):2'"
+  GK="$(gkb)"; qmp key meta_l+spc; sleep 1; GK="$GK $(gkb)"; shot 10b-greeter-layout-ml
+  # the button with the name, left of the session's
+  if python3 - "$OUT/10-greeter-after-logout.png" "$OUT/10b-greeter-layout-ml.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(f).convert('L') for f in sys.argv[1:3])
+w, h = a.size
+box = (w - 520, h - 60, w - 445, h - 15)
+sys.exit(0 if ImageChops.difference(a.crop(box), b.crop(box)).point(lambda v: v > 60 and 255).getbbox() else 1)
+PY
+  then pass "login screen layouts: the name of the one in use"; else fail "login screen layouts: the name of the one in use"; fi
+  qmp key meta_l+spc; sleep 1; GK="$GK $(gkb)"
+  if [ "$GK" = "1 2 1" ]; then pass "login screen layouts: Super+Space changes them"; else fail "login screen layouts: Super+Space changes them" "$GK"; fi
+  vsudo "cocon-prefs --xkb-set us ''" >>"$OUT/run.log" 2>&1
+  check "login screen layouts: back to one, the file is as before" vsudo "cmp /etc/default/keyboard /tmp/keyboard.before"
+fi
 
 vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1
 vssh "cat ~/.cache/cocon-dm-session.log ~/.xsession-errors" > "$OUT/session.log" 2>&1
