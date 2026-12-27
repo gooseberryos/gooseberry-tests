@@ -91,6 +91,9 @@ APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the ap
 - Software Update: opens from the notification and the launcher, lists real
   updates from a local repository, installs only what is ticked and what
   that needs, keeps the automatic marks; the root helper refuses the rest.
+- Automatic security updates: the daily unit installs from Debian security
+  only, nothing when switched off; no process waits in memory, a restart is
+  not refused meanwhile; the switch; a needed restart is told once.
 
 ## Boot splash checks (`--desktop`)
 

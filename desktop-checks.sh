@@ -1050,6 +1050,62 @@ if vsudo "sh /tmp/probe-repo.sh" >>"$OUT/run.log" 2>&1; then
 else fail "probe repository set up (see run.log)"; fi
 vsudo "dpkg -P gb-probe-app gb-probe-one gb-probe-two gb-probe-lib gb-probe-new; rm -rf /var/tmp/gb-probe /etc/apt/sources.list.d/gb-probe.sources; apt-get -qq update" >>"$OUT/run.log" 2>&1
 
+# ---------- security updates on their own (gooseberry 0.6.10) ----------
+# A local repository that calls itself Debian-Security and another one:
+# the daily unit installs from the first only.
+log "Automatic security updates"
+check "unattended-upgrades: no process waits in memory" vssh "! pgrep -f '[u]nattended-upgrade-shutdown'"
+check "unattended-upgrades: its shutdown unit is active" vssh "systemctl is-active -q unattended-upgrades"
+is_eq "automatic updates: Debian security only" \
+  "$(vssh "apt-config dump | sed -n 's/^Unattended-Upgrade::Origins-Pattern:: //p'")" \
+  '"origin=Debian,codename=${distro_codename}-security,label=Debian-Security";'
+vssh 'cat > /tmp/gb-sec.sh' <<'EOF2'
+set -e
+mk() { d=$(mktemp -d); mkdir $d/DEBIAN
+  printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: t <t@localhost>\nDescription: probe\n' $2 $3 > $d/DEBIAN/control
+  [ -z "$4" ] || { printf '#!/bin/sh\n%s\n' "$4" > $d/DEBIAN/postinst; chmod 755 $d/DEBIAN/postinst; }
+  chmod 755 $d; dpkg-deb -b --root-owner-group $d $1/$2_$3_all.deb >/dev/null; rm -r $d; }
+rel() { cd $1; : > Packages
+  for f in *.deb; do { dpkg-deb -f $f; echo "Filename: ./$f"; echo "Size: $(stat -c %s $f)"; echo "SHA256: $(sha256sum $f | cut -d' ' -f1)"; echo; } >> Packages; done
+  printf 'Origin: %s\nLabel: %s\nSuite: %s\nCodename: %s\nDate: %s\nSHA256:\n %s %s Packages\n' $2 $3 $4 $4 "$(LC_ALL=C date -Ru)" $(sha256sum Packages | cut -d' ' -f1) $(stat -c %s Packages) > Release; }
+rm -rf /var/tmp/gb-sec; mkdir -p /var/tmp/gb-sec/old /var/tmp/gb-sec/sec /var/tmp/gb-sec/oth; cd /var/tmp/gb-sec
+mk old gb-sec-probe 1 ''; mk old gb-oth-probe 1 ''; mk oth gb-oth-probe 2 ''
+mk sec gb-sec-probe 2 'systemd-inhibit --list --no-pager > /var/tmp/gb-sec/inhibit; sleep 3'
+dpkg -i old/*.deb >/dev/null
+(rel /var/tmp/gb-sec/sec Debian Debian-Security trixie-security); (rel /var/tmp/gb-sec/oth Other Other other)
+printf 'deb [trusted=yes] file:/var/tmp/gb-sec/%s ./\n' sec oth > /etc/apt/sources.list.d/gb-sec.list
+apt-get -qq update
+EOF2
+sec_run() { vsudo "rm -f /var/lib/apt/periodic/upgrade-stamp /var/lib/apt/periodic/unattended-upgrades-stamp; systemctl start apt-daily-upgrade.service" >>"$OUT/run.log" 2>&1; }
+# the other package first: dpkg-query sorts by name
+sec_v() { vssh "dpkg-query -W -f '\${Version} ' gb-sec-probe gb-oth-probe"; }
+if vsudo "sh /tmp/gb-sec.sh" >>"$OUT/run.log" 2>&1; then
+  vsudo "/usr/libexec/gooseberry/update-helper security off" >>"$OUT/run.log" 2>&1; sec_run
+  is_eq "automatic updates: switched off, nothing is installed" "$(sec_v)" "1 1 "
+  vsudo "/usr/libexec/gooseberry/update-helper security on" >>"$OUT/run.log" 2>&1; sec_run
+  is_eq "automatic updates: the security update is installed, the other one waits" "$(sec_v)" "1 2 "
+  check "automatic updates: a restart is not refused meanwhile" \
+    vssh "[ -s /var/tmp/gb-sec/inhibit ] && ! grep -i shutdown /var/tmp/gb-sec/inhibit | grep -q block"
+else fail "security probe repository set up (see run.log)"; fi
+vsudo "dpkg -P gb-sec-probe gb-oth-probe; rm -rf /var/tmp/gb-sec /etc/apt/sources.list.d/gb-sec.list; apt-get -qq update" >>"$OUT/run.log" 2>&1
+check "update-helper security: only on or off" vsudo "! /usr/libexec/gooseberry/update-helper security maybe >/dev/null 2>&1"
+# the switch in the window, with the password (the window is measured with
+# its shadow, 24 pixels at the right and 27 below)
+vx "(setsid systemd-run --user --scope -q /usr/libexec/gooseberry/software-update --debug >/tmp/su-auto.log 2>&1 </dev/null &)" >/dev/null 2>&1
+SUW=""; for _ in $(seq 10); do SUW="$(vx "xdotool search --onlyvisible --name '^Software Update\$' | tail -1" 2>/dev/null)"; [ -n "$SUW" ] && break; sleep 1; done
+sleep 3; shot 15h-security-switch
+vx "eval \$(xdotool getwindowgeometry --shell $SUW); xdotool mousemove \$((X + WIDTH - 67)) \$((Y + HEIGHT - 65)) click 1" >/dev/null 2>&1; sleep 2
+if su_card; then qmp type "$USER_PASS\\n"; fi
+if wait_for 15 vssh "[ -e /etc/apt/apt.conf.d/52gooseberry-security-off ]"; then pass "Software Update: the switch turns automatic security updates off"
+else fail "Software Update: the switch turns automatic security updates off" "$(vssh 'tail -1 /tmp/su-auto.log')"; fi
+vx "wmctrl -c 'Software Update'" >/dev/null 2>&1
+vsudo "/usr/libexec/gooseberry/update-helper security on" >/dev/null 2>&1
+# a new kernel: told once
+vsudo "touch /run/reboot-required" >/dev/null 2>&1
+rs() { vx "GOOSEBERRY_UPDATES=0 sh -x /usr/libexec/gooseberry/update-check 2>&1 | grep -c 'Restart to finish'" 2>/dev/null; }
+is_eq "a needed restart is told once" "$(rs) $(rs)" "1 0"
+vsudo "rm -f /run/reboot-required" >/dev/null 2>&1
+
 # gooseberry-archive-keyring and a source written by hand (home page steps,
 # 0.5.x images): taken over without a prompt; one for another repository
 # is kept; removing the package takes the source away with its key.
