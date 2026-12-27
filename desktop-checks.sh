@@ -507,6 +507,34 @@ sys.exit(0 if r > 1500 else 1)
 PY
 vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
 check "Leave dialog: Escape cancels" vx "! pgrep -x cocon-logout"
+# Keyboard layouts (cocon-prefs, keyboard.conf): X switches them with
+# Super+Space, the panel names the one in use when there are several
+kb_group() { vx "xset -q" 2>/dev/null | grep -q 'Group 2: *on' && echo 2 || echo 1; }
+kb_set() { vx "mkdir -p ~/.config/cocon; printf '[keyboard]\nlayouts=$1\nlabels=$2\n' > ~/.config/cocon/keyboard.conf; cocon-prefs --apply" >>"$OUT/run.log" 2>&1; sleep 2; }
+kb_label() { python3 - "$OUT/$1.png" "$OUT/$2.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(f).convert('L') for f in sys.argv[1:3])
+w = a.size[0]
+box = (w // 2 + 200, 2, w - 60, 28)      # the panel, right of the clock
+sys.exit(0 if ImageChops.difference(a.crop(box), b.crop(box)).point(lambda v: v > 60 and 255).getbbox() else 1)
+PY
+}
+kb_same() { ! kb_label "$@"; }
+shot 12j-one-layout
+kb_set 'us;in(mal);' 'EN;ML;'; shot 12k-layout-en
+check "keyboard layouts: both are loaded" vx "setxkbmap -print | grep -q 'us+in(mal):2'"
+check "keyboard layouts: the panel names the one in use" kb_label 12j-one-layout 12k-layout-en
+KB="$(kb_group)"; qmp key meta_l+spc; sleep 1; KB="$KB $(kb_group)"; shot 12l-layout-ml
+check "keyboard layouts: the name follows" kb_label 12k-layout-en 12l-layout-ml
+qmp key meta_l+spc; sleep 1; KB="$KB $(kb_group)"
+if [ "$KB" = "1 2 1" ]; then pass "keyboard layouts: Super+Space changes them"; else fail "keyboard layouts: Super+Space changes them" "$KB"; fi
+check "keyboard layouts: Super+Space does not open the overview" vx "! xdotool search --onlyvisible --class cocon-dash"
+vx "setxkbmap -layout us -variant '' -option ''" >/dev/null 2>&1; sleep 3
+check "keyboard layouts: loaded again when another keymap comes" vx "setxkbmap -print | grep -q 'us+in(mal):2'"
+kb_set 'us;' 'EN;'; vx "rm -f ~/.config/cocon/keyboard.conf; xprop -root -remove _COCON_XKB_LAYOUTS" >/dev/null 2>&1; sleep 1; shot 12m-one-layout
+check "keyboard layouts: one alone, no name in the panel" kb_same 12j-one-layout 12m-one-layout
+
 # Restart while apt installs (logind refuses it then): a dialog waits, the
 # action follows by itself, Escape gives it up. --dry-run: no real restart
 apt_lock() { vsudo "systemd-run -q --unit gb-lock --collect systemd-inhibit --what=shutdown --mode=block --who=APT --why=test sleep 60" >>"$OUT/run.log" 2>&1; sleep 1; }
