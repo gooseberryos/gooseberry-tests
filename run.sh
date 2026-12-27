@@ -526,6 +526,24 @@ else
 fi
 shot 02-greeter-wrong-password
 
+# Restart while an update is installed (logind refuses, for root too): the
+# login screen says so and stays (the same process), a second click gives
+# it up, and nothing restarts when the update is finished
+log "Restart at the greeter during an update"
+greeter_pid() { vssh "pgrep -of 'cocon-dm --greeter'; cat /proc/sys/kernel/random/boot_id" | tr '\n' ' '; }
+greeter_restart() { vsudo "$GXA; eval \$(xdotool getdisplaygeometry --shell); xdotool mousemove \$((WIDTH - 215)) \$((HEIGHT - 37)); sleep 0.3; xdotool click 1" >>"$OUT/run.log" 2>&1; }
+if [ "$DESKTOP" = 1 ]; then
+  GP="$(greeter_pid)"
+  vsudo "systemd-run -q --unit gb-lock --collect systemd-inhibit --what=shutdown --mode=block --who=APT --why=test sleep 60" >>"$OUT/run.log" 2>&1; sleep 1
+  greeter_restart; sleep 4; shot 02b-greeter-restart-waits
+  if [ -n "$GP" ] && [ "$(greeter_pid)" = "$GP" ] && ! cmp -s "$OUT/02-greeter-wrong-password.png" "$OUT/02b-greeter-restart-waits.png"; then
+    pass "login screen: Restart waits for an update"
+  else fail "login screen: Restart waits for an update"; fi
+  greeter_restart; sleep 1; vsudo "systemctl stop gb-lock" >>"$OUT/run.log" 2>&1; sleep 6
+  if [ -n "$GP" ] && [ "$(greeter_pid)" = "$GP" ]; then pass "login screen: a second click gives the restart up"
+  else fail "login screen: a second click gives the restart up"; fi
+fi
+
 log "Logging in through the greeter"
 qmp type "$USER_PASS\\n"
 SESSION=""

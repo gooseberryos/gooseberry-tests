@@ -58,6 +58,8 @@ APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the ap
 - `cocon-su id -u` asks for the password and runs as root (sudo).
 - cocon-lock locks the screen and unlocks with the password.
 - Logging out ends the session and the greeter comes back.
+- Restart during an update waits for it, in the dialog and at the greeter;
+  Escape or a second click gives it up.
 
 ## Gooseberry desktop checks (`--desktop`)
 

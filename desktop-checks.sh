@@ -507,6 +507,19 @@ sys.exit(0 if r > 1500 else 1)
 PY
 vx "xdotool key Escape" >/dev/null 2>&1; sleep 1
 check "Leave dialog: Escape cancels" vx "! pgrep -x cocon-logout"
+# Restart while apt installs (logind refuses it then): a dialog waits, the
+# action follows by itself, Escape gives it up. --dry-run: no real restart
+apt_lock() { vsudo "systemd-run -q --unit gb-lock --collect systemd-inhibit --what=shutdown --mode=block --who=APT --why=test sleep 60" >>"$OUT/run.log" 2>&1; sleep 1; }
+apt_unlock() { vsudo "systemctl stop gb-lock" >>"$OUT/run.log" 2>&1; }
+restart_try() { vx "(setsid cocon-logout reboot --force --dry-run >/tmp/restart.log 2>&1 </dev/null &)" >/dev/null 2>&1; sleep 3; }
+apt_lock; restart_try; shot 12i-restart-waits
+check "Restart during an update: a dialog waits" vx "pgrep -x cocon-logout && ! grep -q DRY-RUN /tmp/restart.log && xdotool search --onlyvisible --class cocon-logout"
+apt_unlock
+check "Restart during an update: follows when it is finished" wait_for 12 vssh "grep -q 'DRY-RUN reboot' /tmp/restart.log"
+apt_lock; restart_try; vx "xdotool key Escape" >/dev/null 2>&1; sleep 1; apt_unlock; sleep 4
+check "Restart during an update: Escape gives it up" vssh "! pgrep -x cocon-logout && ! grep -q DRY-RUN /tmp/restart.log"
+restart_try
+check "Restart without an update: at once" vssh "grep -q 'DRY-RUN reboot' /tmp/restart.log"
 vx "cocon-ctrl --hide" >/dev/null 2>&1; sleep 1
 # the quick settings dropdown is showing: a mapped cocon-ctrl window more
 # than 100 px tall (not a helper window)

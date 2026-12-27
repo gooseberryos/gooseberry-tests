@@ -59,8 +59,10 @@ check "apt update with the new repository (signature accepted)" \
   vsudo "apt-get update 2>&1 | tee /tmp/upd.log; ! grep -qE '^(W|E):' /tmp/upd.log"
 # what Software Update does with everything ticked: no questions
 log "Upgrading (apt-get full-upgrade)"
-vsudo "DEBIAN_FRONTEND=noninteractive apt-get -y full-upgrade" >"$OUT/apt.log" 2>&1
-check "full-upgrade succeeded" grep -q "^Setting up gooseberry-desktop (" "$OUT/apt.log"
+vsudo "DEBIAN_FRONTEND=noninteractive apt-get -y full-upgrade" >"$OUT/apt.log" 2>&1; APT_RC=$?
+# a release can be cocon alone or the gooseberry packages alone
+check "full-upgrade succeeded" \
+  bash -c "[ $APT_RC = 0 ] && grep -qE '^Setting up (cocon|gooseberry-desktop) \(' '$OUT/apt.log'"
 check "no configuration file question" bash -c "! grep -q 'Configuration file' '$OUT/apt.log'"
 versions | tee "$OUT/after.txt" | sed 's/^/  after: /' >> "$REPORT"
 NEWV=$(vssh "apt-cache policy gooseberry-desktop | sed -n 's/ *Candidate: //p'")
