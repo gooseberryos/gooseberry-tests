@@ -48,7 +48,7 @@ vssh() {
 vsudo() { vssh "echo $TRY_PASS | sudo -S -p '' sh -c $(printf '%q' "$*")"; }
 qmp() { python3 "$HERE/qmp.py" "$TRY_QMP" "$@"; }
 shot() { qmp screendump "$OUT/$1.png" && log "screenshot $1.png"; }
-versions() { vssh "dpkg-query -W -f '\${Package} \${Version}\n' cocon 'gooseberry-*' 2>/dev/null"; }
+versions() { vssh "dpkg-query -W -f '\${Package} \${Version}\n' cocon 'gooseberry-*' openbox 2>/dev/null"; }
 
 pass "desktop installed from $OLD_REPO"
 versions | tee "$OUT/before.txt" | sed 's/^/  before: /' >> "$REPORT"
@@ -70,6 +70,9 @@ check "gooseberry-desktop is the new repository's version ($NEWV)" \
   bash -c "grep -qx 'gooseberry-desktop $NEWV' '$OUT/after.txt'"
 check "new packages pulled in (gooseberry-base, gooseberry-archive-keyring)" \
   bash -c "grep -q '^gooseberry-base ' '$OUT/after.txt' && grep -q '^gooseberry-archive-keyring ' '$OUT/after.txt'"
+OBV=$(vssh "apt-cache policy openbox | sed -n 's/ *Candidate: //p'")
+check "Openbox is Gooseberry's, from the new repository ($OBV)" \
+  bash -c "[[ '$OBV' == *+gooseberry* ]] && grep -qxF 'openbox $OBV' '$OUT/after.txt'"
 check "dpkg has nothing half-installed" vsudo "[ -z \"\$(dpkg --audit)\" ]"
 check "nothing left to upgrade" \
   vssh "[ \"\$(LC_ALL=C apt-get -s -o Debug::NoLocking=1 --with-new-pkgs upgrade 2>/dev/null | grep -c '^Inst ')\" = 0 ]"
@@ -90,6 +93,7 @@ sleep 10
 shot 02-desktop
 check "cocon-polkit is the polkit agent of the session" vssh "pgrep -u $TRY_USER -x cocon-polkit"
 check "lxpolkit does not start next to it" vssh "! pgrep -u $TRY_USER -x lxpolkit"
+check "Openbox runs" vssh "pgrep -u $TRY_USER -x openbox"
 check "the panel and the dock run" vssh "pgrep -u $TRY_USER -x cocon-panel && pgrep -u $TRY_USER -x cocon-dock"
 
 echo "Result: $PASSED passed, $FAILED failed" | tee -a "$REPORT"

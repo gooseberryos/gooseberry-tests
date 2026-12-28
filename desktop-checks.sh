@@ -449,6 +449,15 @@ mode_shot 12-mixed-mode "mixed mode (default): dark wallpaper, dark top bar and 
 check "the panel and the dock use the dark variant by default" \
   vssh "grep -qx 'style=dark' /etc/xdg/cocon/panel.conf && grep -qx 'style=dark' /etc/xdg/cocon/dock.conf"
 
+# Gooseberry's Openbox (smooth title buttons), not Debian's; ours sorts above
+# every Debian update, so it has to be rebuilt when Debian has a newer one
+OBV="$(vssh "dpkg-query -W -f '\${Version}' openbox")"
+case "$OBV" in *+gooseberry*) pass "Openbox is Gooseberry's" "$OBV" ;; *) fail "Openbox is Gooseberry's" "$OBV" ;; esac
+OBD="$(vssh "apt-cache madison openbox | awk -F'|' '{gsub(/ /, \"\", \$2); print \$2}' | grep -v gooseberry | sed 's/+b[0-9]*\$//' | sort -V | tail -1")"
+if [ -n "$OBD" ] && [ "$OBD" = "${OBV%+gooseberry*}" ]; then pass "it is based on Debian's newest Openbox" "$OBD"
+else fail "it is based on Debian's newest Openbox (gooseberry-desktop/openbox/build.sh: BASE)" "Debian $OBD, ours $OBV"; fi
+check "the theme has the pictures for smooth buttons" \
+  vssh "test -s /usr/share/themes/Gooseberry/openbox-3/close@8x.xbm -a -s /usr/share/themes/Gooseberry-Dark/openbox-3/close@8x.xbm"
 # GNOME's window title bars in mixed mode: light grey, dark title, only
 # a close button (Openbox title layout "LC")
 check "title bars: GNOME's headerbar grey with a close button only" \
@@ -1622,6 +1631,29 @@ check "dragging to an edge does not switch the desktop" vx "xprop -root _NET_CUR
 drag_to $((WAX + WAW / 2)) $((WAY + WAH / 2))
 if near $(( $(fgeo | cut -d' ' -f3) - $(cut -d' ' -f3 <<<"$G0") )) 0; then pass "a half-screen window dragged away gets its size from before"
 else fail "a half-screen window dragged away gets its size from before" "$(fgeo) / $G0"; fi
+
+# a window with its own header bar has no title bar of Openbox: it asks to be
+# moved, which Openbox ignores while it is maximized (cocon patch 0060)
+vssh "cat > /tmp/csd.py" <<'PY'
+import gi; gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+w = Gtk.Window(); w.set_titlebar(Gtk.HeaderBar(title='csd', show_close_button=True))
+w.set_default_size(700, 450); w.set_wmclass('csdtest', 'csdtest'); w.show_all(); Gtk.main()
+PY
+vx "setsid python3 /tmp/csd.py >/dev/null 2>&1 < /dev/null &" >/dev/null 2>&1
+if wait_for 15 vx "xdotool search --onlyvisible --class csdtest"; then
+  TERMW=$TW; TW="$(vx "xdotool search --onlyvisible --class csdtest | tail -1" 2>/dev/null)"
+  vx "xdotool windowactivate --sync $TW key super+Up" >/dev/null 2>&1; sleep 1
+  check "a header bar window maximizes" maxed
+  drag_to $((WAX + WAW / 2)) $((WAY + WAH / 2))
+  if ! maxed; then pass "a maximized header bar window can be dragged off"; else fail "a maximized header bar window can be dragged off" "$(fgeo)"; fi
+  vx "xdotool key super+Up" >/dev/null 2>&1; sleep 1
+  drag_to $((WAX + 2)) $((WAY + WAH / 2)) snap-header-bar-left
+  if ! maxed && is_half left; then pass "a maximized header bar window dragged to the dock's edge fills the left half"
+  else fail "a maximized header bar window dragged to the dock's edge fills the left half" "$(fgeo)"; fi
+  vx "pkill -f /tmp/csd.py" >/dev/null 2>&1; TW=$TERMW
+  vx "xdotool windowactivate --sync $TW" >/dev/null 2>&1; sleep 1
+else fail "a header bar window opens"; fi
 
 # ---------- 0.6.1: maximized windows have square corners (picom) ----------
 vx "xdotool key super+Up" >/dev/null 2>&1; sleep 1.5; shot maximized-corners

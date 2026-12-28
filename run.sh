@@ -72,6 +72,12 @@ if [ "$DESKTOP" = 1 ]; then
   for p in gooseberry-desktop gooseberry-base gooseberry-archive-keyring gooseberry-settings gooseberry-theme gooseberry-boot gooseberry-welcome; do
     GB_DEBS+=("$GB_DIST/${p}_${GB_VER}_all.deb")
   done
+  # Gooseberry's Openbox (gooseberry-desktop/openbox/build.sh)
+  OB_DIST="$(dirname "$HERE")/gooseberry-desktop/openbox/dist"
+  OB_VER="$(ls -t "$OB_DIST"/openbox_*_amd64.deb 2>/dev/null | head -1 | sed 's/.*openbox_\(.*\)_amd64.deb/\1/')"
+  for p in openbox libobrender32v5 libobt2v5; do
+    GB_DEBS+=("$OB_DIST/${p}_${OB_VER}_amd64.deb")
+  done
 fi
 CPUS="${CPUS:-2}"
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest"
@@ -372,7 +378,7 @@ if [ -n "$BASE_KEY" ] && [ "$BASE_HIT" = 0 ]; then
   # dependencies stay), taken as an external snapshot of the running VM;
   # then our packages go back in, as before
   log "Saving the prepared base image for the next runs ($(basename "$BASE"))"
-  OURS="$(vssh "dpkg-query -W -f='\${Package}\n' 'cocon*' 'gooseberry-*' 2>/dev/null" | tr '\n' ' ')"
+  OURS="$(vssh "dpkg-query -W -f='\${Package}\n' 'cocon*' 'gooseberry-*' openbox libobrender32v5 libobt2v5 2>/dev/null" | tr '\n' ' ')"
   if vsudo "DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $OURS && apt-get clean && rm -rf /home/$USER_NAME/.cache && sync" >>"$OUT/apt.log" 2>&1 &&
      qmp snapshot virtio0 "$RUN/disk2.qcow2" >>"$OUT/run.log" 2>&1; then
     rm -f "$WORK"/base-*.qcow2 "$WORK"/base-*.qcow2.key
