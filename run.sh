@@ -473,6 +473,7 @@ sys.exit(0 if w >= 1024 and h >= 768 else 1)" "$OUT/00-grub.png"
   if [ $rc -eq 0 ]; then pass "boot: themed GRUB menu, no text up to the splash, no console or black frame before the greeter"
   else fail "boot: themed GRUB menu, no text up to the splash, no console or black frame before the greeter" "$(tail -1 "$FRAMES/report.txt")"; fi
   check "kernel command line has quiet splash" vssh "grep -qw splash /proc/cmdline && grep -qw quiet /proc/cmdline"
+  check "kernel errors stay off the console (loglevel 3)" vssh "awk '{exit \$1 != 3}' /proc/sys/kernel/printk"
   check "Plymouth theme is gooseberry" vssh "[ \"\$(/usr/sbin/plymouth-set-default-theme)\" = gooseberry ]"
   check "initramfs holds the gooseberry theme" vsudo 'lsinitramfs /boot/initrd.img-$(uname -r) | grep -q plymouth/themes/gooseberry/watermark.png'
   check "X started with -background none (splash kept)" vssh "pgrep -a Xorg | grep -q -- '-background none'"

@@ -84,6 +84,9 @@ log "Rebooting"
 vsudo "systemctl reboot" >/dev/null 2>&1
 sleep 20
 if wait_for 240 vssh true; then pass "the upgraded system boots"; else fail "the upgraded system boots"; exit 1; fi
+vssh "cat /proc/cmdline /proc/sys/kernel/printk" > "$OUT/cmdline.txt"
+check "kernel errors stay off the console (loglevel=3 after quiet)" \
+  bash -c "grep -q 'quiet.* loglevel=3' '$OUT/cmdline.txt' && tail -1 '$OUT/cmdline.txt' | grep -q '^3[[:space:]]'"
 sleep 15
 shot 01-greeter
 qmp type "$TRY_PASS\\n"
