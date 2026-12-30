@@ -165,6 +165,25 @@ packages, as users install them), `gnome` (`gnome-core`, GNOME on
 Wayland), `kde` (`kde-plasma-desktop`, Plasma on Wayland), `xfce`
 (`xfce4`), `cocon`, `lxqt`, `lxqt-core`.
 
+### Where the published numbers come from
+
+"RAM used" is the whole system: MemTotal minus MemAvailable. "Desktop
+session" is the PSS of all the user's processes plus the X server (for
+GNOME, Xwayland runs as the user and is included; the X server of the
+login manager, 45 MiB in the "Xorg PSS" column, is not). Both runs used
+`MEM=4096 SETTLE=120`: 4 GiB, 2 CPUs, no 3D acceleration, the median of 5
+samples 10 seconds apart, one run per desktop.
+
+| Published in | Run | Gooseberry | GNOME 48 |
+|---|---|---|---|
+| 0.6.4 press release, email, Reddit | 2026-12-22 (`bench-20261222-153955`, 0.6.4 packages) | 506 MiB used, session 113 + 80 = 193 MiB | 982 MiB used, session 635 MiB |
+| website | 2026-12-26 (`bench-20261226-*`) | 500 MiB used, session 113 + 80 = 193 MiB | 984 MiB used, session 631 MiB |
+
+"RAM used" depends on the size of the VM: compare it only between runs
+with the same `MEM`. The samples of one run vary by about 15 MiB too.
+These VMs start from Debian's cloud image and install the packages with
+apt; they are not installs from the Gooseberry ISO.
+
 `fm-bench.sh` boots one Gooseberry VM, installs the file managers
 (Cocon Files, Thunar, PCManFM, PCManFM-Qt, Caja, Nemo, Nautilus,
 Dolphin) and measures, in the same session, the disk space each one
