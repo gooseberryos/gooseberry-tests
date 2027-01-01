@@ -171,14 +171,15 @@ Wayland), `kde` (`kde-plasma-desktop`, Plasma on Wayland), `xfce`
 "RAM used" is the whole system: MemTotal minus MemAvailable. "Desktop
 session" is the PSS of all the user's processes plus the X server (for
 GNOME, Xwayland runs as the user and is included; the X server of the
-login manager, 45 MiB in the "Xorg PSS" column, is not). Both runs used
+login manager, 45 MiB in the "Xorg PSS" column, is not). All runs used
 `MEM=4096 SETTLE=120`: 4 GiB, 2 CPUs, no 3D acceleration, the median of 5
-samples 10 seconds apart, one run per desktop.
+samples 10 seconds apart.
 
 | Published in | Run | Gooseberry | GNOME 48 |
 |---|---|---|---|
 | 0.6.4 press release, email, Reddit | 2026-12-22 (`bench-20261222-153955`, 0.6.4 packages) | 506 MiB used, session 113 + 80 = 193 MiB | 982 MiB used, session 635 MiB |
-| website | 2026-12-26 (`bench-20261226-*`) | 500 MiB used, session 113 + 80 = 193 MiB | 984 MiB used, session 631 MiB |
+| website until 1 January 2027 | 2026-12-26 (`bench-20261226-*`) | 500 MiB used, session 113 + 80 = 193 MiB | 984 MiB used, session 631 MiB |
+| website, 0.7 press release and posts | 2027-01-01, two runs (`bench-20270101-180514`, `bench-20270101-191001`, 0.7.1 packages); the less favorable one for Gooseberry is published | 478 and **483** MiB used, session 106 + 84 = 190 and 107 + 84 = **191** MiB | **973** and 984 MiB used, session **622** and 659 MiB |
 
 "RAM used" depends on the size of the VM: compare it only between runs
 with the same `MEM`. The samples of one run vary by about 15 MiB too.
