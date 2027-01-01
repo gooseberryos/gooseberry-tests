@@ -20,6 +20,7 @@ MEM=4096 SETTLE=120 ./bench.sh gooseberry gnome   # the website comparison
 ./fm-bench.sh                 # file managers: disk, start time, memory
 APT_REPO=https://gooseberryos.org/apt ./run.sh --desktop   # install from the apt repository
 ./upgrade-test.sh NEW_REPO       # install from the published repo, upgrade to NEW_REPO
+./suspend-test.py COCON.deb [GOOSEBERRY_BASE.deb]   # locked before every suspend, Bluetooth hook for HP
 ./hwtest-vm.sh [stick.img|ISO] # the hardware test stick, booted from USB with Secure Boot
 ```
 
