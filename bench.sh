@@ -8,7 +8,8 @@
 #
 # Desktops:
 #   gooseberry the Gooseberry desktop as users install it: the Cocon .deb
-#              and the newest Gooseberry .debs (../gooseberry-desktop/dist),
+#              and the newest Gooseberry .debs (../gooseberry-desktop/dist)
+#              and Openbox (../gooseberry-desktop/openbox/dist),
 #              with their recommended packages
 #   gnome      "gnome-core" with its recommended packages (GNOME on
 #              Wayland, started by LightDM like the others)
@@ -177,11 +178,16 @@ EOF
       gbv="$(ls -t "$gbd"/gooseberry-settings_*_all.deb | head -1 | sed 's/.*gooseberry-settings_\(.*\)_all.deb/\1/')"
       # every Gooseberry package of that version (0.6 added base, welcome
       # and archive-keyring, which gooseberry-desktop depends on)
-      scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$gbd"/gooseberry-*_"${gbv}"_all.deb \
+      # and the patched Openbox of the Gooseberry repository
+      local ob obv
+      ob="$(dirname "$HERE")/gooseberry-desktop/openbox/dist"
+      obv="$(ls -t "$ob"/openbox_*_amd64.deb | head -1 | sed 's/.*openbox_\(.*\)_amd64.deb/\1/')"
+      scp "${SSH_OPTS[@]/-p/-P}" "$DEB" "$gbd"/gooseberry-*_"${gbv}"_all.deb "$ob"/*_"${obv}"_amd64.deb \
         "$USER_NAME@127.0.0.1:/tmp/" >/dev/null || { stop_vm; return 1; }
       PKGS="/tmp/$(basename "$DEB") $(cd "$gbd" && for f in gooseberry-*_"${gbv}"_all.deb; do printf '/tmp/%s ' "$f"; done)"
+      PKGS="$PKGS $(cd "$ob" && for f in *_"${obv}"_amd64.deb; do printf '/tmp/%s ' "$f"; done)"
       SESSION=Cocon; PANEL=cocon-panel
-      echo "package $(basename "$DEB") gooseberry $gbv" > "$D/info.txt" ;;
+      echo "package $(basename "$DEB") gooseberry $gbv openbox $obv" > "$D/info.txt" ;;
     gnome)
       PKGS="gnome-core"; SESSION=gnome; PANEL=gnome-shell
       echo "package gnome-core (with recommends)" > "$D/info.txt" ;;
