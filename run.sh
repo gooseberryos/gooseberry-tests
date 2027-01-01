@@ -86,6 +86,11 @@ USER_NAME=gooseberry
 USER_PASS=tour
 
 if [ -n "${APT_REPO:-}" ]; then
+  # an address that redirects (gooseberryos.github.io -> gooseberryos.org):
+  # use where it leads, the address apt reports and the checks look for. One
+  # that only the VM can reach (10.0.2.2) stays as given
+  r="$(curl -fsSL -m 15 -o /dev/null -w '%{url_effective}' "$APT_REPO/dists/trixie/InRelease" 2>/dev/null)" &&
+    APT_REPO="${r%/dists/trixie/InRelease}"
   APT_KEY="${APT_KEY:-$APT_REPO/gooseberry-archive-keyring.asc}"
   DEB="$APT_REPO"; GB_DEBS=()
 fi
@@ -612,6 +617,10 @@ if [ "$DESKTOP" = 1 ]; then
   if [ -n "$USED" ] && [ "$USED" -le "$MEM_BUDGET" ]; then pass "memory after login within budget" "$USED MiB used of $MEM MiB, budget $MEM_BUDGET"
   else fail "memory after login within budget" "$USED MiB used of $MEM MiB, budget $MEM_BUDGET"; fi
 fi
+# The session locks after 10 minutes without input, and a slow download in
+# the checks takes longer. Only the idle timer is reset: cocon-lock-watch
+# keeps running. The loop ends with the X server.
+vx "(setsid sh -c 'while xset s reset; do sleep 60; done' >/dev/null 2>&1 </dev/null &)" >/dev/null 2>&1
 convert "$OUT/03b-dock-shown.png" -gravity south -crop 100%x18%+0+0 +repage "$OUT/03b-dock.png" 2>/dev/null
 
 # ---------- dock on the left (cocon patch 0008) ----------
@@ -817,7 +826,9 @@ PY
   qmp key meta_l+spc; sleep 1; GK="$GK $(gkb)"
   if [ "$GK" = "1 2 1" ]; then pass "login screen layouts: Super+Space changes them"; else fail "login screen layouts: Super+Space changes them" "$GK"; fi
   vsudo "cocon-prefs --xkb-set us ''" >>"$OUT/run.log" 2>&1
-  check "login screen layouts: back to one, the file is as before" vsudo "cmp /etc/default/keyboard /tmp/keyboard.before"
+  # (the installer writes the file without XKBOPTIONS; an empty one is the same)
+  check "login screen layouts: back to one, the settings are as before" \
+    vsudo "for f in /etc/default/keyboard /tmp/keyboard.before; do grep '^[A-Z]*=' \$f | grep -vx 'XKBOPTIONS=\"\"' | sort > /tmp/kb.\${f##*/}; done; [ -s /tmp/kb.keyboard ] && cmp /tmp/kb.keyboard /tmp/kb.keyboard.before"
 fi
 
 vsudo "journalctl -b -u cocon-dm --no-pager" > "$OUT/cocon-dm.journal" 2>&1

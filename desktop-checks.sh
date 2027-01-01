@@ -1045,7 +1045,10 @@ if vsudo "sh /tmp/probe-repo.sh" >>"$OUT/run.log" 2>&1; then
   else fail "update-check with the real apt count: \"$n packages can be updated\""; fi
 
   su_stop
-  vx "(gtk-launch gooseberry-software-update; sleep 3; gtk-launch gooseberry-software-update) >/dev/null 2>&1 </dev/null; sleep 1" >/dev/null 2>&1
+  # gio, not gtk-launch: that one is not on a system installed from the ISO
+  vx "gio launch /usr/share/applications/gooseberry-software-update.desktop >/dev/null 2>&1 </dev/null" >/dev/null 2>&1
+  wait_for 20 eval '[ "$(su_windows)" -ge 1 ]'
+  vx "gio launch /usr/share/applications/gooseberry-software-update.desktop >/dev/null 2>&1 </dev/null" >/dev/null 2>&1; sleep 3
   is_eq "Software Update: launched twice, one window" "$(su_windows)" 1
   shot 15b-software-update-all
   # everything but gb-probe-two; gb-probe-lib unticked, but needed by the app
