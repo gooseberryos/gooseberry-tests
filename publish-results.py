@@ -177,7 +177,7 @@ def main():
     total = passed + failed
     state = "pass" if failed == 0 else "fail"
     verdict = ("All checks passed" if failed == 0
-               else f"{failed} of {total} checks failed")
+               else f"{passed} of {total} checks passed, {failed} failed")
 
     stage_cards = []
     for title, cs, vm in stages:
@@ -249,29 +249,33 @@ def main():
 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Test results — Gooseberry OS</title>
+  <title>Automated test results — Gooseberry OS</title>
   <meta name="description" content="{html.escape(desc)}">
   <link rel="canonical" href="{SITE_URL}/test-results.html">
-  <meta name="theme-color" content="#0f1316" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f7f9f6" media="(prefers-color-scheme: light)">
-  <meta name="color-scheme" content="dark light">
+<!-- include:head-theme -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Gooseberry OS">
-  <meta property="og:title" content="Test results — Gooseberry OS">
+  <meta property="og:title" content="Automated test results — Gooseberry OS">
   <meta property="og:description" content="{html.escape(desc)}">
   <meta property="og:url" content="{SITE_URL}/test-results.html">
   <meta property="og:image" content="{SITE_URL}/assets/img/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Gooseberry OS logo, a green gooseberry, with the tagline: a light, modern desktop on a Debian base.">
   <meta name="twitter:card" content="summary_large_image">
 <!-- include:head-icons -->
+  <link rel="alternate" type="application/atom+xml" title="Gooseberry OS blog" href="/feed.xml">
 <!-- include:head-font -->
 <!-- include:head-css -->
-  <script>
-    (function () {{
-      try {{
-        var t = localStorage.getItem('theme');
-        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-      }} catch (e) {{}}
-    }})();
+  <script type="application/ld+json">
+  {{
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {{ "@type": "ListItem", "position": 1, "name": "Home", "item": "https://gooseberryos.org/" }},
+      {{ "@type": "ListItem", "position": 2, "name": "Test results", "item": "https://gooseberryos.org/test-results.html" }}
+    ]
+  }}
   </script>
 </head>
 <body>
@@ -282,23 +286,25 @@ def main():
   <main id="main">
     <section class="section results-page">
       <div class="wrap">
+        <span class="eyebrow">Tested in the open</span>
         <h1>Test results</h1>
         <p class="section-lead">Every Gooseberry OS image is tested automatically in a
         virtual machine (KVM): the boot menu, the live session, a full install with the
         installer, then the installed system from its first boot to logout. This page
-        shows the latest run, so you can follow the progress.</p>
+        shows the latest published run.</p>
 
         <div class="verdict {state}">
           <p class="verdict-main">{verdict}</p>
           <p class="fine">{html.escape(date_text)} {html.escape(when.strftime("%Z"))} · {html.escape(iso_name or "ISO image")}</p>
         </div>
 
+        <h2 class="sr-only">Summary</h2>
         <div class="cards stages">
 {chr(10).join(stage_cards)}
         </div>
 
 {fail_html}
-        <h2 id="history">Recent runs</h2>
+        <h2 id="history">Published runs</h2>
         <div class="table-wrap">
           <table class="history">
             <thead><tr><th scope="col">Date</th><th scope="col">Version</th>
@@ -319,7 +325,7 @@ def main():
 
         <p class="gallery-note">The test scripts are in
         <a href="{REPO_URL}">gooseberry-tests</a>. Gooseberry OS is in beta: a
-        failing check here is work in progress, not a release.</p>
+        release can have a failing check, and its release notes then say which.</p>
       </div>
     </section>
   </main>
